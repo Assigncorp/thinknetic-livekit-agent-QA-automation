@@ -49,28 +49,50 @@ The live test skips if the LiveKit credentials are missing, and fails with a cle
 
 ## Environments
 
-There are two: **nonprod** (the default) and **prod**. A setting has one name per environment, and the names are the same in a laptop's `.env` and in GitHub's secrets and variables. Nonprod's have no prefix; prod's start with `PROD_`:
+There are two: **nonprod** (the default) and **prod**. A run's settings come from two places:
+
+| Where | What |
+|---|---|
+| [test_data/assistants.json](test_data/assistants.json) (committed) | The agent name, product IDs, test caller and serials of each assistant, per environment. See [Assistants](#assistants). |
+| `.env` on a laptop, repository secrets in CI | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` and `SMS_TEST_PHONE`. This repository is public, so these never go in the JSON. |
+
+The `.env` and secret names are the same. Nonprod's have no prefix; prod's start with `PROD_`:
 
 ```bash
 LIVEKIT_URL=wss://…           # nonprod
 PROD_LIVEKIT_URL=wss://…      # prod
 ```
 
-Each environment has the LiveKit URL and keys, the agent name, `SMS_TEST_PHONE`, and the product IDs sent to the agent. [.env.example](.env.example) has the full layout, with nonprod's agent name and IDs filled in.
-
 - **Pick the environment:** `QA_ENV=prod make smoke` locally. In CI, use the **environment** list under Actions → **qa** → **Run workflow**.
-- **Where the settings come from:** on a laptop, `.env`. In CI, the repository secrets and variables of the same names (see [Settings in CI](#settings-in-ci)); CI never reads or writes a `.env`.
-- **Change a value:** change its line in `.env`, and its secret or variable for CI. No code change and no commit.
-- **Override for one run:** set the unprefixed name, for example `LIVEKIT_URL=wss://… make kb`.
+- **Override for one run:** set the unprefixed name, for example `AGENT_NAME=… make kb`.
 
-A prod run only ever reads `PROD_` settings, so a blank `PROD_LIVEKIT_URL` stays missing. It never falls back to nonprod's value. `KB_SEED`, `KB_MODEL` and `TEST_CALLER_*` apply to both.
+A prod run only ever reads `PROD_` settings and the assistant's `prod` block, so anything blank stays missing. It never falls back to nonprod's value. `KB_SEED` and `KB_MODEL` apply to both.
 
 > [!WARNING]
 > A live call is real in both environments. On prod it texts `PROD_SMS_TEST_PHONE`, creates a callback task, and writes a call log in prod's systems.
 
+## Assistants
+
+[test_data/assistants.json](test_data/assistants.json) has one entry per assistant, with a block for each environment it can be tested in:
+
+```json
+{
+  "enterprises-product-support-assistant": {
+    "nonprod": { "AGENT_NAME": "thinknetic-agents-nonprod", "PRODUCT_NAME": "Chip Spreader", "…": "…" }
+  }
+}
+```
+
+- **Pick the assistant:** the **assistant** list under Actions → **qa** → **Run workflow**, or `QA_ASSISTANT=<entry> make smoke` locally. Without one, as on a PR, push or scheduled run, the first entry is used.
+- **Change a value:** edit the JSON and commit it. An assistant setting left in `.env` is ignored.
+- **Add an assistant:** add its entry to the JSON, and its name to the `assistant` list in [smoke.yml](.github/workflows/smoke.yml). GitHub can't fill that list from a file, so `make unit` fails if the two differ.
+- **Run on prod:** add a `"prod"` block to the entry. There is none yet, so a prod run stops at `make check-env`.
+
+Every assistant is asked the same question, from [test_data/smoke.yaml](test_data/smoke.yaml), and needs a serial for each of the four models. An assistant for a different product would need its own question, keywords, image and models, which the suite doesn't support yet.
+
 ## The live call
 
-Each run picks one of the two fixed-hopper models, FHRC28 or FHRC36, at random, and starts the call with that model's serial from [test_data/smoke.yaml](test_data/smoke.yaml). Whichever model it is, the caller asks the same question from that file, and the answer is checked for that file's keywords. The caller then asks to see the one image named in that file, the same on every call. Every call follows the same seventeen steps, and each one is a timed checkpoint in the report:
+Each run picks one of the two fixed-hopper models, FHRC28 or FHRC36, at random, and starts the call with that model's serial from [test_data/assistants.json](test_data/assistants.json). Whichever model it is, the caller asks the same question from [test_data/smoke.yaml](test_data/smoke.yaml), and the answer is checked for that file's keywords. The caller then asks to see the one image named in that file, the same on every call. Every call follows the same seventeen steps, and each one is a timed checkpoint in the report:
 
 | # | Checkpoint | What happens |
 |---|---|---|
@@ -104,15 +126,9 @@ A failed call is retried once in a fresh room. The report shows that a retry hap
 
 ## The question, keywords and serials
 
-[test_data/smoke.yaml](test_data/smoke.yaml) holds everything the call needs. Edit it to change any of these; no code change is needed:
+[test_data/smoke.yaml](test_data/smoke.yaml) holds what the call asks and expects. Edit it to change any of these; no code change is needed:
 
 ```yaml
-serials:            # one per classification; the serial starts the call
-  FHRC28: K7174
-  FHRC36: K6758
-  VHRS28: K7170
-  VHRS36: K6757
-
 question: I've finished my walk-around checks. Can you take me through starting the engine from the operator control panel, in the right order?
 
 keywords:           # every one must be said, in any order
@@ -124,6 +140,8 @@ keywords:           # every one must be said, in any order
 image: Operator control panel or console   # the one picture every call asks to see
 ```
 
+The serials, one per model, are the `SERIAL_<model>` settings in [test_data/assistants.json](test_data/assistants.json):
+
 | Model | Serial | Machine |
 |---|---|---|
 | FHRC28 | K7174 | RC28, fixed hopper |
@@ -133,9 +151,9 @@ image: Operator control panel or console   # the one picture every call asks to 
 
 The question and the picture go together. The start-up switches are on the operator control panel, so while the agent explains the steps its image tool should find and show the "Operator control panel or console" picture (`image_triggered`), and the caller then asks for the same picture by name (`image_requested`). The start-up order is in all four models' manuals, with the same first three steps: Park/Drive switch in PARK, joystick in neutral, Throttle Run/Idle switch in IDLE. So the same question and keywords work whichever serial is used. Each model resolves to its own product and image store. The picture is confirmed in FHRC28's and FHRC36's (both shared it on 2026-11-13); VHRS28's and VHRS36's are not confirmed yet. A keyword can list synonyms (`- term: neutral` with `synonyms: [center position]`); any one of them counts. Quote a keyword that YAML would read as true or false: `'on'`, `'off'`.
 
-Every run checks the file first. It fails before the call, naming every problem, if:
+Every run checks both files first. It fails before the call, naming every problem, if:
 
-- a model has no serial, or one that isn't FHRC28, FHRC36, VHRS28 or VHRS36 is given
+- a model has no serial
 - two models share a serial
 - the question is empty
 - there is no keyword, or a keyword is listed twice
@@ -179,7 +197,7 @@ To test a feature branch without opening a PR, run the workflow by hand and pick
 | Every pull request into `develop` | nonprod | `smoke`, always |
 | Every push to `develop` (a merged PR included) | nonprod | `smoke`, always |
 | Monday to Friday at 06:00 IST (scheduled), on `develop` | nonprod | `smoke`, always |
-| Manual: Actions → **qa** → **Run workflow**, on the branch you pick | the one you pick from the **environment** list (NONPROD, PROD) | the one you pick from the **suite** list |
+| Manual: Actions → **qa** → **Run workflow**, on the branch you pick | the one you pick from the **environment** list (NONPROD, PROD), and the assistant from the **assistant** list | the one you pick from the **suite** list |
 
 | Suite | What it runs |
 |---|---|
@@ -197,30 +215,29 @@ A manual run can also set the seed or the model. GitHub only runs scheduled work
   - **The QA summary** of every call run, a PR's included, has an **Open the report** link that opens that run's report in the browser (GitHub sign-in needed).
 - The unit checks are not in that report. They go to `report-internal/index.html`, kept as the separate `<environment>-internal-unit-checks-<n>` artifact and never published to Pages.
 - One-time setup:
-  - The settings, as repository secrets and variables: see [Settings in CI](#settings-in-ci).
+  - The settings, as repository secrets: see [Settings in CI](#settings-in-ci).
   - Settings → Pages → Source = **GitHub Actions**.
   - Settings → General → Default branch = `develop`, for the daily run.
   - Settings → Environments → `github-pages` → Deployment branches: every publishing branch must be listed. `develop-phase1_basic` is; add `develop` (needs a repo admin), or its runs fail at the publish job.
 
 ### Settings in CI
 
-CI reads each setting from the repository secret, or else the repository variable, with the same name as in `.env` (Settings → Secrets and variables → Actions). It writes no `.env` and never prints a secret. If one is missing, `make check-env` fails the run before the call and names it.
+CI reads four settings from the repository secrets with the same names as in `.env` (Settings → Secrets and variables → Actions). It writes no `.env` and never prints a secret. If one is missing, `make check-env` fails the run before the call and names it.
 
-| Setting | Nonprod | Prod | Keep it as |
-|---|---|---|---|
-| LiveKit project | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | `PROD_LIVEKIT_URL`, `PROD_LIVEKIT_API_KEY`, `PROD_LIVEKIT_API_SECRET` | secrets |
-| Number that receives the test text | `SMS_TEST_PHONE` | `PROD_SMS_TEST_PHONE` | secret |
-| Agent and product | built in ([settings.py](src/livekit_qa/settings.py) `NONPROD_DEFAULTS`); a variable `AGENT_NAME`, `PRODUCT_NAME`, `PRODUCT_BRAND`, `ORGANIZATION_ID`, `ORG_SLUG`, `KNOWLEDGE_BASE_ID`, `ASSISTANT` or `AGENT_ID` overrides one | `PROD_AGENT_NAME`, `PROD_PRODUCT_NAME`, … all required; optionally `PROD_AGENT_ID` | variables |
+| Setting | Nonprod | Prod |
+|---|---|---|
+| LiveKit project | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | `PROD_LIVEKIT_URL`, `PROD_LIVEKIT_API_KEY`, `PROD_LIVEKIT_API_SECRET` |
+| Number that receives the test text | `SMS_TEST_PHONE` | `PROD_SMS_TEST_PHONE` |
 
-So nonprod needs only its four secrets, which the repository already has. Keep the agent and product settings as variables, not secrets: they are not secret, and GitHub hides every occurrence of a secret's value in the logs (as a secret, `ORG_SLUG` = `e` would hide every letter "e").
+The repository already has nonprod's four. Everything else comes from [test_data/assistants.json](test_data/assistants.json); repository variables are not read.
 
 ## Layout
 
 ```
 pyproject.toml, uv.lock               the Python project and its pinned dependencies
 src/livekit_qa/
-  settings.py                         QA_ENV, each setting's name and source, every path; make check-env
-  smoke_inputs.py                     loads test_data/smoke.yaml; picks the model and so the serial (seeded)
+  settings.py                         QA_ENV, QA_ASSISTANT, each setting's name and source, every path; make check-env
+  smoke_inputs.py                     loads test_data/smoke.yaml and the serials; picks the model and so the serial (seeded)
   call_flow.py                        the seventeen-checkpoint live call
   dialogue.py                         what the agent and the caller say, and which reply goes with which turn
   livekit_client.py                   LiveKit room, agent dispatch token, turn reading
@@ -228,7 +245,8 @@ src/livekit_qa/
   keyword_validator.py                deterministic keyword check
   html_report.py                      report/index.html and report-internal/index.html; make report
   helpers.py                          shared helpers: phone numbers, waiting, text and time
-test_data/smoke.yaml                  the four serials, the question, its keywords and the image
+test_data/assistants.json             each assistant's agent, product, test caller and serials
+test_data/smoke.yaml                  the question, its keywords and the image
 tests/conftest.py                     loads the settings; the product and caller fixtures
 tests/unit/                           offline tests, one file per module (make unit)
 tests/live/test_kb_call.py            the live call (make kb)

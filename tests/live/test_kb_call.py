@@ -2,7 +2,7 @@
 The LiveKit KB-steps smoke call - one live call to the deployed agent.
 
 Picks FHRC28 or FHRC36 at random (seed logged; KB_SEED / KB_MODEL reproduce or pin it) and
-calls with that model's serial from test_data/smoke.yaml. Asks that file's one question and checks the
+calls with that model's serial from test_data/assistants.json. Asks test_data/smoke.yaml's one question and checks the
 answer for its keywords. Then asks to see that file's one image and checks that exact image is
 shown. A failed call is retried once in a fresh
 room; both attempts land in the report.
@@ -42,7 +42,7 @@ async def test_kb_steps_call(product, caller):
 
     started = datetime.now(timezone.utc)
     selection = choose()
-    print(f"\n[kb] env={settings.name()} agent={os.environ['AGENT_NAME']} "
+    print(f"\n[kb] env={settings.name()} assistant={settings.assistant()} agent={os.environ['AGENT_NAME']} "
           f"seed={selection.seed} (KB_SEED={selection.seed} reproduces this run) "
           f"model={selection.model} serial={selection.serial} "
           f"keywords={', '.join(k.term for k in selection.keywords)} "
@@ -62,6 +62,7 @@ async def test_kb_steps_call(product, caller):
     RESULT.parent.mkdir(parents=True, exist_ok=True)
     RESULT.write_text(json.dumps({
         "environment": settings.name(),
+        "assistant": settings.assistant(),
         "startedAt": started.isoformat(),
         "finishedAt": datetime.now(timezone.utc).isoformat(),
         "passed": final.passed,

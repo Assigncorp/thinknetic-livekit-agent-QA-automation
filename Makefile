@@ -18,6 +18,7 @@ help:
 	@echo "make report      - build report/index.html (management) and report-internal/index.html (unit checks)"
 	@echo ""
 	@echo "QA_ENV picks the environment (default nonprod): QA_ENV=prod make smoke. Prod's settings start with PROD_."
+	@echo "QA_ASSISTANT picks the assistant, an entry of test_data/assistants.json (default: the first)."
 
 # The sequence. A missing setting or a unit failure stops the run before the live call;
 # the report is always built, pass or fail, and the exit code is the run's verdict.

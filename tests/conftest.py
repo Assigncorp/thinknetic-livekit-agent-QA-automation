@@ -4,7 +4,7 @@ Fixtures for the basic LiveKit SDK suite.
 One event loop for the whole session (pyproject: asyncio_default_*_loop_scope),
 because the LiveKit SDK binds its handles to the loop they were created on.
 
-Settings come from the environment QA_ENV picks (src/livekit_qa/settings.py).
+Settings come from the environment QA_ENV picks and the assistant QA_ASSISTANT picks (src/livekit_qa/settings.py).
 """
 
 from __future__ import annotations
@@ -22,7 +22,10 @@ from livekit_qa import settings
 
 def pytest_configure(config: pytest.Config) -> None:
     """Before any test module is imported: some read their settings at import time."""
-    settings.load()
+    try:
+        settings.load()
+    except settings.SettingsError as exc:
+        raise pytest.UsageError(str(exc)) from exc
 
 
 @pytest.fixture(scope="session")
@@ -42,7 +45,7 @@ def product() -> dict[str, str]:
 @pytest.fixture(scope="session")
 def caller() -> dict[str, str]:
     return {
-        # The serial is set per call from test_data/smoke.yaml (smoke_inputs.choose).
+        # The serial is set per call from the SERIAL_* settings (smoke_inputs.choose).
         "serial": "",
         "name": os.getenv("TEST_CALLER_NAME", "Dale Hutchins"),
         "company": os.getenv("TEST_CALLER_COMPANY", "Fielder Paving"),

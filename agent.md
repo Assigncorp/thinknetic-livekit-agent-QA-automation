@@ -29,7 +29,7 @@ Last checked on 2026-12-15, after the move to the `src/` layout on `develop-phas
 
 | Command | Live call? | What it does |
 |---|---|---|
-| `make unit` | no | 137 offline tests (`pytest -m offline`) → `report-internal/junit-unit.xml` |
+| `make unit` | no | 140 offline tests (`pytest -m offline`) → `report-internal/junit-unit.xml` |
 | `make check-env` | no | Lists each setting and where it came from (secrets shown as "set"). Fails if a required one is missing. |
 | `make report` | no | Builds `report/index.html` and `report-internal/index.html` from whatever is on disk. Never fails on missing input. |
 | `make install` / `make clean` | no | `uv sync` / delete `report/`, `report-internal/` and caches |
@@ -39,7 +39,7 @@ Last checked on 2026-12-15, after the move to the `src/` layout on `develop-phas
 
 - One offline test: `uv run pytest -m offline tests/unit/test_keyword_validator.py -k whole_words`
 - A module as a script: `PYTHONPATH=src uv run python -m livekit_qa.settings` (the package is run from `src/`, not installed)
-- Modifiers: `QA_ENV=prod` (environment), `KB_SEED=<n>` (repeat a run's model), `KB_MODEL=FHRC28` (pin the model), `KB_RETRIES` (default 1).
+- Modifiers: `QA_ENV=prod` (environment), `QA_ASSISTANT=<entry>` (assistant), `KB_SEED=<n>` (repeat a run's model), `KB_MODEL=FHRC28` (pin the model), `KB_RETRIES` (default 1).
 
 ## 4. Layout
 
@@ -52,8 +52,8 @@ Last checked on 2026-12-15, after the move to the `src/` layout on `develop-phas
 ├── .env.example                 the settings layout; copy to .env (gitignored, laptops only)
 ├── .github/workflows/smoke.yml  the "qa" workflow: triggers, settings from secrets, Pages
 ├── src/livekit_qa/              the package (a namespace package: no __init__.py needed)
-│   ├── settings.py              QA_ENV, setting names and sources, NONPROD_DEFAULTS, REQUIRED, SECRETS, all paths; make check-env
-│   ├── smoke_inputs.py          loads and validates smoke.yaml; choose() picks model + serial (seeded); sms_number_problem
+│   ├── settings.py              QA_ENV, QA_ASSISTANT, setting names and sources, REQUIRED, SECRETS, all paths; make check-env
+│   ├── smoke_inputs.py          loads and validates smoke.yaml and the serials; choose() picks model + serial (seeded); sms_number_problem
 │   ├── call_flow.py             the 17 checkpoints: run_attempt, Attempt/Checkpoint, the checks on the agent's logs
 │   ├── dialogue.py              phrase patterns, caller lines, and the Rule tables that map a turn to a reply
 │   ├── livekit_client.py        the LiveKit room: token + agent dispatch, turns, agent state, display_images RPC
@@ -61,7 +61,8 @@ Last checked on 2026-12-15, after the move to the `src/` layout on `develop-phas
 │   ├── keyword_validator.py     the keyword check: normalisation, whole-word match, synonyms
 │   ├── html_report.py           report/index.html (management) + report-internal/index.html (engineers); make report
 │   └── helpers.py               shared helpers: phone numbers (last10, mask, redact), wait_until, mmss
-├── test_data/smoke.yaml         the call's fixed inputs: 4 serials, the question, keywords, the image
+├── test_data/assistants.json    each assistant's agent, product, caller and 4 serials, per environment
+├── test_data/smoke.yaml         the call's fixed inputs: the question, keywords, the image
 ├── tests/
 │   ├── conftest.py              settings.load() before any import; `product` and `caller` fixtures
 │   ├── unit/test_*.py           offline tests, one file per module (marker: offline)
@@ -120,6 +121,7 @@ flowchart LR
     end
     m_conf["tests/conftest.py<br/>settings.load + fixtures"]
     d_yaml[("test_data/smoke.yaml")]
+    d_json[("test_data/assistants.json")]
     d_env[(".env")]
     x_lk["lk CLI<br/>lk agent logs"]
     x_sdk["LiveKit SDK"]
@@ -134,7 +136,7 @@ flowchart LR
     m_dlg & m_logs & m_val & m_rep --> m_help
     m_rep --> m_set
     m_in --> d_yaml
-    m_set --> d_env
+    m_set --> d_env & d_json
     m_logs --> x_lk
     m_call --> x_sdk
 ```
@@ -223,6 +225,7 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
+    AJ[("test_data/assistants.json")] -->|"SERIAL_*, through settings.load"| SEL
     Y[("test_data/smoke.yaml")] -->|"smoke_inputs.load + choose"| SEL["Selection<br/>seed, model, serial,<br/>question, keywords, image"]
     SEL --> RA["call_flow.run_attempt"]
     RA --> ATT["Attempt.as_dict<br/>SMS and caller numbers masked"]
@@ -242,16 +245,18 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    Q["QA_ENV: nonprod (default) or prod"] --> P1
-    P1{"Process environment has KEY?<br/>CI always passes settings this way"} -->|yes| USE["use it"]
-    P1 -->|no| P2{".env has the environment's name?<br/>KEY for nonprod, PROD_KEY for prod"}
+    Q["QA_ENV: nonprod (default) or prod<br/>QA_ASSISTANT: an assistants.json entry (default: the first)"] --> P1
+    P1{"Process environment has KEY?<br/>CI passes its secrets this way"} -->|yes| USE["use it"]
+    P1 -->|no| K{"Which kind of setting?"}
+    K -->|"ENV_SETTINGS:<br/>LiveKit URL and keys, SMS_TEST_PHONE"| P2{".env has the environment's name?<br/>KEY for nonprod, PROD_KEY for prod"}
+    K -->|"ASSISTANT_SETTINGS:<br/>agent, product, caller, serials"| P3{"assistants.json has it under<br/>assistant > environment?"}
     P2 -->|yes| USE
-    P2 -->|no| P3{"nonprod, and KEY is in NONPROD_DEFAULTS?<br/>agent name + product IDs"}
     P3 -->|yes| USE
-    P3 -->|no| MISS["missing: check-env fails<br/>(test_kb_call skips if the LiveKit keys are missing, fails otherwise)"]
+    P2 -->|no| MISS["missing: check-env fails<br/>(test_kb_call skips if the LiveKit keys are missing, fails otherwise)"]
+    P3 -->|no| MISS
 ```
 
-Prod never falls back to a nonprod value. Shared settings (`KB_SEED`, `KB_MODEL`, `KB_RETRIES`, `TEST_CALLER_*`) are read from `.env` without a prefix. A blank value counts as unset.
+Prod never falls back to a nonprod value. Shared settings (`KB_SEED`, `KB_MODEL`, `KB_RETRIES`) are read from `.env` without a prefix. An assistant setting in `.env` is ignored. A blank value counts as unset.
 
 ### 5.7 CI: the `qa` workflow (`.github/workflows/smoke.yml`)
 
@@ -260,9 +265,9 @@ flowchart TD
     T1["pull_request into develop"] --> PLAN
     T2["push to develop"] --> PLAN
     T3["schedule Mon-Fri 06:00 IST<br/>runs only from the default branch"] --> PLAN
-    T4["workflow_dispatch<br/>environment, suite, kb_seed, kb_model"] --> PLAN
+    T4["workflow_dispatch<br/>environment, assistant, suite, kb_seed, kb_model"] --> PLAN
     PLAN["Plan the suite<br/>smoke = unit + kb, unit, live = kb only<br/>publish only on develop or develop-phase1_basic"] --> SET
-    SET["Read settings: secret, else variable,<br/>named QA_PREFIX + KEY, passed on unprefixed"] --> INS["make install"]
+    SET["Read the 4 ENV_SETTINGS secrets,<br/>named QA_PREFIX + KEY, passed on unprefixed"] --> INS["make install"]
     INS --> CHK["make check-env"] --> LKI["install the lk CLI"]
     LKI --> UNIT["make unit"] --> KB["make kb<br/>only if unit passed"]
     KB --> REP["make report, always"]
@@ -280,7 +285,7 @@ Runs on the same environment queue behind each other (`concurrency: qa-<ENV>`). 
 - **Fixed inputs.** There is one question and one image (`Operator control panel or console`), both in `test_data/smoke.yaml`. The only random choice is the model, FHRC28 or FHRC36 (seeded). `KB_MODEL` can pin any of the four.
 - **Each model has its own product and image store.** The image is confirmed only in FHRC28's and FHRC36's stores. When an image check fails, find which model ran and its `kb_id` (`searching_images kb_id=…` in the worker log) before blaming the question. Both image checks hard-fail. They are never skipped.
 - **Two environments only:** nonprod (setting names without a prefix) and prod (`PROD_` prefix). The names are the same in `.env` and in GitHub.
-- **CI reads settings straight from repository secrets and variables.** It never reads or writes a `.env`, and there is no `ENV_FILE`. Keep non-secret settings (agent name, product IDs, `ORG_SLUG`) as **variables**: GitHub masks a secret's value everywhere in the logs, and `ORG_SLUG` = `e`. Nonprod needs only its four secrets because of `NONPROD_DEFAULTS`.
+- **Settings live in two places** (the manager's request, 2026-12-15). Each assistant's agent, product, caller and serials are in `test_data/assistants.json`, picked by `QA_ASSISTANT` or CI's **assistant** dropdown. The LiveKit URL and keys and `SMS_TEST_PHONE` are in `.env` or CI's repository secrets. **The repository is public: never put a secret or a real phone number in the JSON.** CI never reads or writes a `.env`, and doesn't read repository variables.
 - **Two reports.** `report/` is for management and is published. `report-internal/` is for engineers and is never published. Phone numbers are masked (`helpers.mask` / `redact`) in anything that goes into `report/`. Secrets are never printed.
 - **The layout is the user's choice** (2026-12-15): standard `src/` + `tests/` + `test_data/`, one flat package, few files with specific names, no `__init__.py`. A larger multi-package `src/` restructure was rolled back on 2026-12-02. Ask before reorganising anything, and don't split modules into one-concept files.
 - **Data structures are used where they simplify the code** (rule tables, handler maps, sets, counters), not for their own sake.
@@ -318,13 +323,14 @@ feature branch (e.g. develop-phase1_basic) --PR--> develop --PR--> master
 
 | To change… | Edit | Check offline with |
 |---|---|---|
-| the question, keywords, synonyms, image or serials | `test_data/smoke.yaml` only, no code | `make unit` (test_smoke_inputs, test_keyword_validator) |
+| an assistant's agent, product, caller or serials, or a new assistant | `test_data/assistants.json`; a new entry's name also goes in the `assistant` dropdown in `smoke.yml` | `make unit` (test_settings compares the two), `make check-env` |
+| the question, keywords, synonyms or image | `test_data/smoke.yaml` only, no code | `make unit` (test_smoke_inputs, test_keyword_validator) |
 | how spoken forms normalise (numbers, units, plurals) | `keyword_validator.py` | `make unit` (test_keyword_validator) |
 | how the caller reads the agent's wording | the phrase patterns at the top of `dialogue.py` (`READY`, `TEXT_OFFER`, `FEEDBACK_ASK`, …) | `make unit` (test_dialogue); a live run only with an OK |
 | what the caller says, or when | the caller lines and `Rule` tables in `dialogue.py`. Order matters: the first rule that fits wins | `make unit` (test_dialogue) |
 | a timeout | the `*_S` constants at the top of `call_flow.py` | `make unit` |
 | parsing of the agent's logs | a `CallEvents` method and its `_HANDLERS` entry in `agent_logs_client.py` | `make unit` (test_agent_logs_client) |
-| a setting | `settings.py` (`REQUIRED` / `PER_ENV` / `SECRETS`), the settings step in `smoke.yml` (both the `env:` map and the `for name in` list), `.env.example`, README "Settings in CI" | `make unit` (test_settings checks the workflow against `settings.PER_ENV`) |
+| a setting | `settings.py` (`ASSISTANT_REQUIRED` / `ASSISTANT_SETTINGS`) and `test_data/assistants.json`; or for a secret `ENV_SETTINGS` / `SECRETS`, the settings step in `smoke.yml` (both the `env:` map and the `for name in` list), `.env.example`, README "Settings in CI" | `make unit` (test_settings checks the workflow against `settings.ENV_SETTINGS`) |
 | a checkpoint | `call_flow.CHECKPOINTS` (and `OPTIONAL`), a `flow.mark(...)` call, the README checkpoint table | `make unit`, `make report` |
 | the report | `html_report.py`. Its input schema is `Attempt.as_dict()` | `make report` (re-renders from the existing `report/data/`) |
 

@@ -430,6 +430,7 @@ def build() -> str:
     last = attempts[-1] if attempts else None  # the verdict attempt
     started = meta["startedAt"] or (kb or {}).get("startedAt", "")
     environment = (kb or {}).get("environment") or meta["environment"]  # what the call ran against
+    assistant = (kb or {}).get("assistant", "")
     finished = (kb or {}).get("finishedAt", "")
     duration = "-"
     if started and finished:
@@ -465,6 +466,7 @@ def build() -> str:
                        e(call_length(a)) + f'<div class="tl">{e(call_span(a))}</div>')
                   for a in attempts)
         + tile("&#127760;", "Environment", e(environment.upper()))
+        + tile("&#129302;", "Assistant", e(assistant or "-"))
         + tile("&#127807;", "Branch", e(meta["branch"]))
         + tile("&#128204;", "Commit", commit + run_link)
         + "".join(tile("&#128222;", "Room ID" + (f" (attempt {a['number']})" if len(attempts) > 1 else ""),
@@ -474,7 +476,7 @@ def build() -> str:
         + node("Machine model (classification)", e(sel.get("model", "-")),
                "pinned with KB_MODEL" if sel.get("pinned") else "picked at random: FHRC28 or FHRC36")
         + '<span class="arrow">&#10140;</span>'
-        + node("Serial number used", e(sel.get("serial", "-")), "test_data/smoke.yaml")
+        + node("Serial number used", e(sel.get("serial", "-")), "test_data/assistants.json")
         + '</div></section>')
 
     overview = section("What was checked", ('<ol class="checks">'
@@ -542,7 +544,7 @@ def build() -> str:
 
     tech = section("Technical details", ('<ul class=plain>'
             '<li><a href="data/kb-smoke.json">Raw call data (JSON)</a></li>'
-            + (f'<li>Re-run this exact call: <code>QA_ENV={e(environment)} KB_SEED={e(str(sel.get("seed", "")))} make smoke</code></li>'
+            + (f'<li>Re-run this exact call: <code>QA_ENV={e(environment)} {e(f"QA_ASSISTANT={assistant} " if assistant else "")}KB_SEED={e(str(sel.get("seed", "")))} make smoke</code></li>'
                if sel else "")
             + "</ul>"))
 

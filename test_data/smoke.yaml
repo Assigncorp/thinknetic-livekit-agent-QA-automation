@@ -1,18 +1,8 @@
-# The live call's fixed inputs: the four test serials, the one question every call asks, the
-# keywords its answer must contain, and the one image every call asks to see. This is the file to
-# edit; no code change is needed.
+# The live call's fixed inputs: the one question every call asks, the keywords its answer must
+# contain, and the one image every call asks to see. This is the file to edit; no code change is
+# needed. The serials and the agent's settings are in assistants.json, next to this file.
+# Every assistant in that list is asked this same question.
 # Every run checks this file before the call and fails, naming each problem, if it is malformed.
-
-# One serial per classification (machine model). The serial is sent to the agent when the call
-# starts, and the agent pulls the machine up from it. Each run uses FHRC28 or FHRC36 at random
-# (the fixed-hopper models); KB_MODEL=VHRS28 pins any of the four. Model names are fixed: FHRC28,
-# FHRC36, VHRS28, VHRS36. Each needs a serial. Each model resolves to its own product and its own
-# knowledge base, with its own images (see image, below).
-serials:
-  FHRC28: K7174   # RC28, fixed hopper: 2 WD S CHIPSPREADER
-  FHRC36: K6758   # RC36, fixed hopper: 13' FIXED HOPPER, CUMMINS QSB 260 TIER III
-  VHRS28: K7170   # RC28, variable hopper: 4 WD V CHIPSPREADER
-  VHRS36: K6757   # RC36, variable hopper: 10/20' VARIABLE HOPPER, CUMMINS QSB 280 TIER III
 
 # Asked on every call, whichever serial is used. It is about the same picture the caller asks for
 # later (image, below): the start-up switches are on the operator control panel, so while the agent

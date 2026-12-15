@@ -1,4 +1,4 @@
-"""test_data/smoke.yaml - the four serials, the question, its keywords and the image - and how a run picks from it. Offline."""
+"""The live call's inputs - test_data/smoke.yaml and the assistant's serials - and how a run picks from it. Offline."""
 
 from __future__ import annotations
 
@@ -21,7 +21,6 @@ def write(tmp_path, body: str):
     return path
 
 
-SERIALS = "serials:\n  FHRC28: K7174\n  FHRC36: K6758\n  VHRS28: K7170\n  VHRS36: K6757\n"
 IMAGE = "image: Operator controls\n"
 REST = "question: How do I start it?\nkeywords: [park, neutral, idle]\n" + IMAGE
 
@@ -36,51 +35,56 @@ def test_the_committed_file_is_valid():
 
 
 def test_a_minimal_file_loads(tmp_path):
-    config = smoke_inputs.load(write(tmp_path, SERIALS + REST))
+    config = smoke_inputs.load(write(tmp_path, REST))
     assert config.serials == {"FHRC28": "K7174", "FHRC36": "K6758", "VHRS28": "K7170", "VHRS36": "K6757"}
     assert config.question == "How do I start it?"
     assert [k.term for k in config.keywords] == ["park", "neutral", "idle"]
     assert config.image == "Operator controls"
 
 
-def test_model_names_and_serials_are_normalised(tmp_path):
-    body = SERIALS.replace("FHRC28: K7174", "fhrc28: ' k7174 '") + REST
-    assert smoke_inputs.load(write(tmp_path, body)).serials["FHRC28"] == "K7174"
+def test_serials_are_normalised(tmp_path, monkeypatch):
+    monkeypatch.setenv("SERIAL_FHRC28", " k7174 ")
+    assert smoke_inputs.load(write(tmp_path, REST)).serials["FHRC28"] == "K7174"
+
+
+@pytest.mark.parametrize(("key", "value", "message"), [
+    ("SERIAL_VHRS36", "", "no serial for SERIAL_VHRS36"),
+    ("SERIAL_FHRC36", "K7174", "K7174 is given for both FHRC28 and FHRC36"),
+])
+def test_a_bad_serial_fails_before_any_call(monkeypatch, key, value, message):
+    monkeypatch.setenv(key, value)
+    with pytest.raises(smoke_inputs.ConfigError, match=message):
+        smoke_inputs.load()
 
 
 def test_keywords_can_carry_synonyms(tmp_path):
-    body = SERIALS + IMAGE + "question: Q?\nkeywords:\n  - park\n  - term: neutral\n    synonyms: [center position]\n"
+    body = IMAGE + "question: Q?\nkeywords:\n  - park\n  - term: neutral\n    synonyms: [center position]\n"
     kw = smoke_inputs.load(write(tmp_path, body)).keywords[1]
     assert (kw.term, kw.synonyms) == ("neutral", ("center position",))
 
 
 @pytest.mark.parametrize(("body", "message"), [
-    (SERIALS.replace("  VHRS36: K6757\n", "") + REST, "no serial for VHRS36"),
-    (SERIALS.replace("FHRC28", "FHRC26") + REST, "FHRC26 is not a model name"),
-    (SERIALS.replace("K6758", "") + REST, "FHRC36 needs one serial"),
-    (SERIALS.replace("K6758", "[K6758, K6759]") + REST, "FHRC36 needs one serial"),
-    (SERIALS.replace("K6758", "K7174") + REST, "K7174 is given for both FHRC28 and FHRC36"),
-    (SERIALS + IMAGE + "keywords: [park]\n", "'question' is empty"),
-    (SERIALS + IMAGE + "question: Q?\nkeywords: []\n", "'keywords' must list at least one keyword"),
-    (SERIALS + IMAGE + "question: Q?\n", "'keywords' must list at least one keyword"),
-    (SERIALS + IMAGE + "question: Q?\nkeywords: [park, on]\n", "YAML read a keyword as True; quote it"),
-    (SERIALS + IMAGE + "question: Q?\nkeywords: [park, PARK]\n", "'PARK' is listed twice"),
-    (SERIALS + REST.replace(IMAGE, ""), "'image' must give the description of one knowledge-base image"),
-    (SERIALS + REST.replace(IMAGE, "image: ''\n"), "'image' must give the description"),
-    (SERIALS + REST.replace(IMAGE, "image: [Air oiler, Air system]\n"), "'image' must give the description"),
-    ("serials: [K7174]\n" + REST, "'serials' must give one serial under each model name"),
+    (IMAGE + "keywords: [park]\n", "'question' is empty"),
+    (IMAGE + "question: Q?\nkeywords: []\n", "'keywords' must list at least one keyword"),
+    (IMAGE + "question: Q?\n", "'keywords' must list at least one keyword"),
+    (IMAGE + "question: Q?\nkeywords: [park, on]\n", "YAML read a keyword as True; quote it"),
+    (IMAGE + "question: Q?\nkeywords: [park, PARK]\n", "'PARK' is listed twice"),
+    (REST.replace(IMAGE, ""), "'image' must give the description of one knowledge-base image"),
+    (REST.replace(IMAGE, "image: ''\n"), "'image' must give the description"),
+    (REST.replace(IMAGE, "image: [Air oiler, Air system]\n"), "'image' must give the description"),
 ])
 def test_a_bad_file_fails_before_any_call(tmp_path, body, message):
     with pytest.raises(smoke_inputs.ConfigError, match=message):
         smoke_inputs.load(write(tmp_path, body))
 
 
-def test_every_problem_is_reported_at_once(tmp_path):
-    body = "serials:\n  FHRC28: K1\n  FHRC36: K1\nquestion: ''\nkeywords: []\n"
+def test_every_problem_is_reported_at_once(tmp_path, monkeypatch):
+    for model, serial in {"FHRC28": "K1", "FHRC36": "K1", "VHRS28": "", "VHRS36": ""}.items():
+        monkeypatch.setenv(f"SERIAL_{model}", serial)
     with pytest.raises(smoke_inputs.ConfigError) as err:
-        smoke_inputs.load(write(tmp_path, body))
+        smoke_inputs.load(write(tmp_path, "question: ''\nkeywords: []\n"))
     text = str(err.value)
-    for part in ("no serial for VHRS28, VHRS36", "K1 is given for both", "'question' is empty", "'keywords'", "'image'"):
+    for part in ("SERIAL_VHRS28, SERIAL_VHRS36", "K1 is given for both", "'question' is empty", "'keywords'", "'image'"):
         assert part in text
 
 

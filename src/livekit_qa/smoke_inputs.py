@@ -1,9 +1,10 @@
 """
-The live call's fixed inputs (test_data/smoke.yaml) and how one run picks from them.
+The live call's fixed inputs and how one run picks from them.
 
-test_data/smoke.yaml holds one serial per classification (machine model), the one question every call
-asks, the keywords its answer must contain, and the one image every call asks to see. Each run
-picks FHRC28 or FHRC36 at random (the fixed-hopper models) and so that model's serial; the
+test_data/smoke.yaml holds the one question every call asks, the keywords its answer must contain,
+and the one image every call asks to see. The serials, one per classification (machine model), are
+the assistant's SERIAL_<model> settings (test_data/assistants.json, loaded by settings.load). Each
+run picks FHRC28 or FHRC36 at random (the fixed-hopper models) and so that model's serial; the
 question and the image never change. The seed is logged so a run
 can be repeated:
 
@@ -24,8 +25,8 @@ import yaml
 from . import settings
 from .helpers import digits, last10
 from .keyword_validator import Keyword
+from .settings import MODELS
 
-MODELS = ("FHRC28", "FHRC36", "VHRS28", "VHRS36")  # the four classifications
 SMOKE_MODELS = ("FHRC28", "FHRC36")  # the fixed-hopper models; KB_MODEL can still pin a variable one
 
 
@@ -41,20 +42,9 @@ class Config:
     image: str  # the description of the one knowledge-base image every call asks to see
 
 
-def _read_serials(listed: Any, problems: list[str]) -> dict[str, str]:
-    if not isinstance(listed, dict):
-        problems.append("'serials' must give one serial under each model name")
-        listed = {}
-    given = {str(model).strip().upper(): serial for model, serial in listed.items()}
-    serials: dict[str, str] = {}
-    for model, serial in given.items():
-        if model not in MODELS:
-            problems.append(f"{model} is not a model name; use {', '.join(MODELS)}")
-        elif not isinstance(serial, (str, int)) or isinstance(serial, bool) or not str(serial).strip():
-            problems.append(f"{model} needs one serial, written as {model}: K1234")
-        else:
-            serials[model] = str(serial).strip().upper()
-    if missing := [m for m in MODELS if m not in given]:
+def _read_serials(problems: list[str]) -> dict[str, str]:
+    serials = {m: serial for m in MODELS if (serial := os.getenv(f"SERIAL_{m}", "").strip().upper())}
+    if missing := [f"SERIAL_{m}" for m in MODELS if m not in serials]:
         problems.append(f"no serial for {', '.join(missing)}; each model needs one")
     first_with: dict[str, str] = {}  # serial -> the first model that has it
     for model, serial in serials.items():
@@ -87,20 +77,20 @@ def _read_text(value: Any, problem: str, problems: list[str]) -> str:
 
 
 def load(path: Path = settings.SMOKE_INPUTS) -> Config:
-    """test_data/smoke.yaml, checked. Raises ConfigError naming every problem at once, so a typo stops
+    """test_data/smoke.yaml and the assistant's serials, checked. Raises ConfigError naming every problem at once, so a typo stops
     the run before a call is placed."""
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     data = data if isinstance(data, dict) else {}
     problems: list[str] = []
     config = Config(
-        serials=_read_serials(data.get("serials"), problems),
+        serials=_read_serials(problems),
         question=_read_text(data.get("question"), "'question' is empty", problems),
         keywords=_read_keywords(data.get("keywords"), problems),
         image=" ".join(_read_text(data.get("image"), "'image' must give the description of one knowledge-base image",
                                   problems).split()),
     )
     if problems:
-        raise ConfigError(f"{path.name} is not valid:\n  " + "\n  ".join(problems))
+        raise ConfigError(f"the call's inputs ({path.name}, {settings.ASSISTANTS.name}) are not valid:\n  " + "\n  ".join(problems))
     return config
 
 
@@ -127,8 +117,8 @@ class Selection:
 
 
 def choose(seed: int | None = None, config: Config | None = None) -> Selection:
-    """Check test_data/smoke.yaml, then pick the model (and so the serial)."""
-    config = config or load()  # raises before any call if the file is malformed
+    """Check the inputs, then pick the model (and so the serial)."""
+    config = config or load()  # raises before any call if an input is malformed
     if seed is None:
         seed = int(os.getenv("KB_SEED") or random.SystemRandom().randrange(1, 10**9))
     pin = os.getenv("KB_MODEL", "").strip().upper()
