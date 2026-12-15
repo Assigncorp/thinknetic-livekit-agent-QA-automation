@@ -1,7 +1,7 @@
 """
 Build report/index.html - the smoke run's report, for people who were not there.
 
-    uv run --project tests/sdk python tools/build_report.py
+    make report
 
 Reads whatever the run left in report/data/ and never fails because a part is
 missing (a call that did not run is shown as "Did not run" and fails the
@@ -14,7 +14,7 @@ Two outputs:
 
 Inputs
     report-internal/junit-unit.xml  question file + keyword check + log parsing tests (pytest)
-    report/data/kb-smoke.json       the live KB-steps call (tests/sdk/tests/test_kb_call.py)
+    report/data/kb-smoke.json       the live KB-steps call (tests/live/test_kb_call.py)
 """
 
 from __future__ import annotations
@@ -26,13 +26,11 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
-ROOT = Path(__file__).resolve().parents[1]
-REPORT = ROOT / "report"
-DATA = REPORT / "data"
-INTERNAL = ROOT / "report-internal"
+from .helpers import mmss
+from .settings import CALL_RESULT, REPORT, REPORT_INTERNAL, ROOT
+
 IST = ZoneInfo("Asia/Kolkata")
 
 e = html.escape
@@ -67,7 +65,7 @@ def run_meta() -> dict:
 
 
 def unit_results() -> dict | None:
-    path = INTERNAL / "junit-unit.xml"
+    path = REPORT_INTERNAL / "junit-unit.xml"
     if not path.exists():
         return None
     root = ET.parse(path).getroot()
@@ -95,8 +93,7 @@ def unit_results() -> dict | None:
 
 
 def kb_results() -> dict | None:
-    path = DATA / "kb-smoke.json"
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return json.loads(CALL_RESULT.read_text(encoding="utf-8")) if CALL_RESULT.exists() else None
 
 
 # ---------------------------------------------------------------------------
@@ -165,6 +162,23 @@ color:var(--muted);font-size:.75rem;font-weight:600}.banner .big{font-size:2rem}
 """
 
 
+def page(title: str, main: str, extra_css: str = "") -> str:
+    return ("<!doctype html><html lang=en><head><meta charset=utf-8>"
+            "<meta name=viewport content='width=device-width,initial-scale=1'>"
+            f"<title>{title}</title><style>{CSS}{extra_css}</style></head><body><main>{main}</main></body></html>")
+
+
+def table(headers: list[str], rows: str, cls: str = ' class="steps"') -> str:
+    """A table that scrolls sideways on a narrow screen. `rows` is ready-made <tr> markup."""
+    head = "".join(f"<th>{h}</th>" for h in headers)
+    return f'<div class="table-wrap"><table{cls}><thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table></div>'
+
+
+def asked_question(att: dict, fallback: str) -> str:
+    """The question as the caller said it on this call."""
+    return next((ev["text"] for ev in reversed(att["events"]) if ev.get("tag") == "question"), fallback)
+
+
 def pill(passed: bool | None, yes: str = "Pass", no: str = "Fail", none: str = "Did not run") -> str:
     if passed is None:
         return f'<span class="pill skip">{e(none)}</span>'
@@ -224,8 +238,7 @@ def render_keywords_table(validation: dict) -> str:
             f"<tr><td class=kw data-label='Keyword'><strong>{e(item.get('term', ''))}</strong>{also}</td>"
             f"<td class=said data-label='Where the agent said it'>{said}</td>"
             f"<td data-label='Result'>{pill(bool(item.get('passed')), 'Said', 'Not said')}</td></tr>")
-    return ('<div class="table-wrap"><table class="steps"><thead><tr><th>Keyword</th><th>Where the agent said it</th>'
-            '<th>Result</th></tr></thead><tbody>' + "".join(rows) + "</tbody></table></div>")
+    return table(["Keyword", "Where the agent said it", "Result"], "".join(rows))
 
 
 def keyword_summary(validation: dict) -> str:
@@ -266,13 +279,12 @@ def render_reference(att: dict) -> str:
 
 
 def render_qa(att: dict, fallback_question: str) -> str:
-    asked = [ev["text"] for ev in att["events"] if ev.get("tag") == "question"]
+    question = asked_question(att, "")
     answer = att.get("answer") or [ev["text"] for ev in att["events"] if ev.get("tag") == "answer"]
-    question = asked[-1] if asked else fallback_question
-    q_note = "" if asked else ' <span class="muted">(not asked - the call ended before the question)</span>'
+    q_note = "" if question else ' <span class="muted">(not asked - the call ended before the question)</span>'
     a_html = ("<ol>" + "".join(f"<li>{e(t)}</li>" for t in answer) + "</ol>" if answer
               else '<p class="reason">No answer was received.</p>')
-    return (f'<div class="qa"><h3>Question asked</h3><div class="q">“{e(question)}”{q_note}</div>'
+    return (f'<div class="qa"><h3>Question asked</h3><div class="q">“{e(question or fallback_question)}”{q_note}</div>'
             f'<h3>Answer received</h3><p class="muted">The agent\'s answer turns, in order '
             f'({len(answer)} turn{"" if len(answer) == 1 else "s"}).</p>{a_html}</div>')
 
@@ -282,8 +294,7 @@ def render_images(att: dict, question: str = "") -> str:
     with the question that prompted them and the image response the test caller received."""
     imgs = att.get("images") or {}
     pushes, got = imgs.get("pushes") or [], imgs.get("received") or []
-    asked = [ev["text"] for ev in att["events"] if ev.get("tag") == "question"]
-    q = asked[-1] if asked else question
+    q = asked_question(att, question)
     head = (f'<div class="qa"><h3>Question asked</h3><div class="q">“{e(q or "-")}”</div></div>')
     if not pushes and not got:
         return (head + '<h3>Image response</h3><p class="muted">The agent pushed no image to the caller in this attempt.</p>')
@@ -303,9 +314,8 @@ def render_images(att: dict, question: str = "") -> str:
             'step being explained, picks the relevant pictures and pushes them to the caller\'s screen. The test caller acts '
             f'as the screen and records what arrives ({len(got)} received, {sum(p["images"] for p in pushes)} pushed).</p>'
             + (f'<ul class="plain">{cards}</ul>' if got else '<p class="reason">Nothing reached the test caller.</p>')
-            + ('<h3>Push details</h3><div class="table-wrap"><table class="steps"><thead><tr><th>When (UTC)</th>'
-               '<th>Image search</th><th>Images</th><th>Sent to</th><th>Reached the caller</th></tr></thead>'
-               f'<tbody>{rows}</tbody></table></div>' if pushes else ""))
+            + ("<h3>Push details</h3>" + table(["When (UTC)", "Image search", "Images", "Sent to", "Reached the caller"], rows)
+               if pushes else ""))
 
 
 def render_tool_calls(att: dict) -> str:
@@ -333,8 +343,7 @@ def render_tool_calls(att: dict) -> str:
         f'<td data-label="Evidence" class="muted">{e(cp["detail"] if cp else "not reached")}'
         + (f'<br><code>{e(trace)}</code>' if trace else "") + "</td></tr>"
         for n, d, cp, trace in rows)
-    return ('<div class="table-wrap"><table class="steps"><thead><tr><th>Tool call</th><th>Result</th><th>Evidence from the agent\'s logs</th>'
-            f'</tr></thead><tbody>{body}</tbody></table></div>')
+    return table(["Tool call", "Result", "Evidence from the agent's logs"], body)
 
 
 def render_logs(attempts: list[dict]) -> str:
@@ -424,11 +433,9 @@ def build() -> str:
     finished = (kb or {}).get("finishedAt", "")
     duration = "-"
     if started and finished:
-        try:
-            d = datetime.fromisoformat(finished) - datetime.fromisoformat(started.replace("Z", "+00:00"))
-            duration = secs(int(d.total_seconds() * 1000))
-        except ValueError:
-            pass
+        begin, end = _parse_iso(started), _parse_iso(finished)
+        if begin and end:
+            duration = secs(int((end - begin).total_seconds() * 1000))
 
     summary = ("Everything checked out: the support agent answered the test question with every "
                "expected keyword and closed the call properly." if overall else
@@ -467,7 +474,7 @@ def build() -> str:
         + node("Machine model (classification)", e(sel.get("model", "-")),
                "pinned with KB_MODEL" if sel.get("pinned") else "picked at random: FHRC28 or FHRC36")
         + '<span class="arrow">&#10140;</span>'
-        + node("Serial number used", e(sel.get("serial", "-")), "kb/smoke.yaml")
+        + node("Serial number used", e(sel.get("serial", "-")), "test_data/smoke.yaml")
         + '</div></section>')
 
     overview = section("What was checked", ('<ol class="checks">'
@@ -483,9 +490,8 @@ def build() -> str:
     for att in attempts:
         cp = next((c for c in att["checkpoints"] if c["name"] == "feedback_asked"), None)
         if att.get("callMs", 0) > att.get("callTargetMs", 10**9):
-            took, target = att["callMs"] // 1000, att["callTargetMs"] // 1000
-            long_calls.append(f'<li>Attempt {att["number"]}: the call took <strong>{took // 60}:{took % 60:02d}</strong>, '
-                              f'over the {target // 60}:{target % 60:02d} target · <code>{e(room_ref(att))}</code></li>')
+            long_calls.append(f'<li>Attempt {att["number"]}: the call took <strong>{mmss(att["callMs"] / 1000)}</strong>, '
+                              f'over the {mmss(att["callTargetMs"] / 1000)} target · <code>{e(room_ref(att))}</code></li>')
         if cp and cp["passed"] is None:
             unasked.append(f'<li>Attempt {att["number"]}: model <strong>{e(sel.get("model", "-"))}</strong>, serial '
                            f'<code>{e(sel.get("serial", "-"))}</code>, seed <code>{e(str(sel.get("seed", "")))}</code> · '
@@ -526,7 +532,7 @@ def build() -> str:
                       'The verdict is the last attempt; every attempt is shown.</p>' if kb.get("retried") else "")
         call = (section("The phone-call check", (
                 f'<p><strong>Question asked:</strong> “{e(sel.get("question", ""))}”</p>'
-                f'<p class="muted">The static question of kb/smoke.yaml · expected keywords: {e(terms or "-")} · '
+                f'<p class="muted">The static question of test_data/smoke.yaml · expected keywords: {e(terms or "-")} · '
                 f'seed <code>{e(str(sel.get("seed", "")))}</code></p>'
                 f'{retry_note}'))
                 + "".join(render_attempt(a, sel.get("question", ""), show_checks=i != len(attempts) - 1)
@@ -542,12 +548,9 @@ def build() -> str:
 
     logs = render_logs(attempts) if attempts else ""
 
-    return ("<!doctype html><html lang=en><head><meta charset=utf-8>"
-            "<meta name=viewport content='width=device-width,initial-scale=1'>"
-            f"<title>LiveKit Smoke Test</title><style>{CSS}</style></head><body><main>"
+    return page("LiveKit Smoke Test", (
             f"{banner}{meta_html}{notes_top}{checks_top}{overview}{steps_top}{images_top}{tools_top}{call}{tech}{logs}"
-            f"<p class=muted>Generated {e(datetime.now(timezone.utc).astimezone(IST).strftime('%d %b %Y, %I:%M %p IST'))}</p>"
-            "</main></body></html>")
+            f"<p class=muted>Generated {e(datetime.now(timezone.utc).astimezone(IST).strftime('%d %b %Y, %I:%M %p IST'))}</p>"))
 
 
 def build_internal() -> str:
@@ -564,31 +567,28 @@ def build_internal() -> str:
                 f'<p class="muted">{unit["tests"]} run, {unit["failures"]} failed, {unit["skipped"]} skipped. '
                 'Offline: the static question file, the keyword check and reading the agent\'s logs. '
                 'Failures are listed first.</p>'
-                f'<div class="table-wrap"><table><thead><tr><th>Test</th><th>Result</th><th>Time</th></tr></thead>'
-                f'<tbody>{rows}</tbody></table></div></section>')
+                + table(["Test", "Result", "Time"], rows, cls="") + "</section>")
     else:
         body = '<section class="card"><h2>Unit checks</h2><p>Did not run.</p></section>'
-    logs = sorted(INTERNAL.glob("*-log-attempt-*.txt"))
+    logs = sorted(REPORT_INTERNAL.glob("*-log-attempt-*.txt"))
     if logs:
         body += ('<section class="card"><h2>Call and worker logs</h2><p class="muted">Per attempt: what the room delivered to '
                  'the test caller, and the agent worker\'s own logs for that room (<code>lk agent logs</code>).</p><ul class=plain>'
                  + "".join(f'<li><a href="{e(f.name)}">{e(f.name)}</a></li>' for f in logs) + "</ul></section>")
-    return ("<!doctype html><html lang=en><head><meta charset=utf-8>"
-            "<meta name=viewport content='width=device-width,initial-scale=1'>"
-            f"<title>LiveKit Smoke Test - internal</title><style>{CSS}pre{{white-space:pre-wrap;margin:6px 0 0}}</style></head><body><main>"
+    return page("LiveKit Smoke Test - internal", (
             f'<section class="banner {"pass" if unit and unit["passed"] else "fail"}"><div class="big">'
             f'{"PASS" if unit and unit["passed"] else "FAIL"}</div><div class="grow"><h1>Internal: unit checks</h1>'
             f'<p>{e(meta["environment"].upper())} · branch {e(meta["branch"])} · commit {e(meta["commit"])}. Not part of the management report.</p></div></section>'
-            f"{body}</main></body></html>")
+            f"{body}"), extra_css="pre{white-space:pre-wrap;margin:6px 0 0}")
 
 
 def main() -> int:
     REPORT.mkdir(parents=True, exist_ok=True)
-    INTERNAL.mkdir(parents=True, exist_ok=True)
+    REPORT_INTERNAL.mkdir(parents=True, exist_ok=True)
     out = REPORT / "index.html"
     out.write_text(build(), encoding="utf-8")
     print(f"report -> {out.relative_to(ROOT)}")
-    internal = INTERNAL / "index.html"
+    internal = REPORT_INTERNAL / "index.html"
     internal.write_text(build_internal(), encoding="utf-8")
     print(f"internal report -> {internal.relative_to(ROOT)}")
     return 0

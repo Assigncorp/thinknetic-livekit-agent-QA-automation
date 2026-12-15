@@ -1,8 +1,8 @@
 SHELL := /bin/bash
 export PYTHONDONTWRITEBYTECODE := 1
 
-SDK := tests/sdk
-PY := uv run --project $(SDK) python
+# The package is run from src/, not installed.
+PY := PYTHONPATH=src uv run python
 
 # The environment the live call targets: nonprod (settings without a prefix in .env) or prod (PROD_...).
 export QA_ENV ?= nonprod
@@ -13,7 +13,7 @@ help:
 	@echo "make smoke       - the whole smoke run, same steps as CI: clean, install, check-env, unit, kb, report"
 	@echo "make test        - check-env, unit, kb, report (no clean/install)"
 	@echo "make check-env   - show the environment's settings and where each comes from; fails if one is missing"
-	@echo "make unit        - kb/smoke.yaml + keyword check + log parsing (offline); results go to report-internal/"
+	@echo "make unit        - test_data/smoke.yaml + keyword check + log parsing (offline); results go to report-internal/"
 	@echo "make kb          - the live LiveKit KB-steps call (KB_SEED / KB_MODEL to pin)"
 	@echo "make report      - build report/index.html (management) and report-internal/index.html (unit checks)"
 	@echo ""
@@ -43,20 +43,20 @@ clean:
 	mkdir -p report/data; echo "== clean: previous report and caches removed"
 
 install:
-	cd $(SDK) && uv sync
+	uv sync
 
 check-env:
-	@$(PY) tools/check_env.py
+	@$(PY) -m livekit_qa.settings
 
 unit:
-	@echo "== unit: kb/smoke.yaml, keyword check, log parsing"
+	@echo "== unit: test_data/smoke.yaml, keyword check, log parsing"
 	@mkdir -p report-internal
-	cd $(SDK) && uv run pytest -m offline --junitxml=../../report-internal/junit-unit.xml
+	uv run pytest -m offline --junitxml=report-internal/junit-unit.xml
 
 kb:
 	@echo "== kb: live LiveKit KB-steps call on $(QA_ENV)"
 	@mkdir -p report/data
-	cd $(SDK) && uv run pytest -m live --junitxml=../../report/data/junit-kb.xml
+	uv run pytest -m live --junitxml=report/data/junit-kb.xml
 
 report:
-	@$(PY) tools/build_report.py
+	@$(PY) -m livekit_qa.html_report

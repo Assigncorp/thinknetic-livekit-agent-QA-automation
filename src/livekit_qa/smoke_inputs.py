@@ -1,7 +1,7 @@
 """
-The live call's fixed inputs (kb/smoke.yaml) and how one run picks from them.
+The live call's fixed inputs (test_data/smoke.yaml) and how one run picks from them.
 
-kb/smoke.yaml holds one serial per classification (machine model), the one question every call
+test_data/smoke.yaml holds one serial per classification (machine model), the one question every call
 asks, the keywords its answer must contain, and the one image every call asks to see. Each run
 picks FHRC28 or FHRC36 at random (the fixed-hopper models) and so that model's serial; the
 question and the image never change. The seed is logged so a run
@@ -19,11 +19,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .env import ROOT
-from .validator import Keyword
+import yaml
 
-KB_DIR = ROOT / "kb"
-SMOKE = KB_DIR / "smoke.yaml"
+from . import settings
+from .helpers import digits, last10
+from .keyword_validator import Keyword
 
 MODELS = ("FHRC28", "FHRC36", "VHRS28", "VHRS36")  # the four classifications
 SMOKE_MODELS = ("FHRC28", "FHRC36")  # the fixed-hopper models; KB_MODEL can still pin a variable one
@@ -41,70 +41,67 @@ class Config:
     image: str  # the description of the one knowledge-base image every call asks to see
 
 
-def load_yaml(path: Path) -> Any:
-    import yaml
-
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
-
-
-def load(path: Path = SMOKE) -> Config:
-    """kb/smoke.yaml, checked. Raises ConfigError naming every problem at once, so a typo stops
-    the run before a call is placed."""
-    data = load_yaml(path)
-    data = data if isinstance(data, dict) else {}
-    problems: list[str] = []
-
-    serials: dict[str, str] = {}
-    listed = data.get("serials")
+def _read_serials(listed: Any, problems: list[str]) -> dict[str, str]:
     if not isinstance(listed, dict):
         problems.append("'serials' must give one serial under each model name")
         listed = {}
-    for model, serial in listed.items():
-        model = str(model).strip().upper()
+    given = {str(model).strip().upper(): serial for model, serial in listed.items()}
+    serials: dict[str, str] = {}
+    for model, serial in given.items():
         if model not in MODELS:
             problems.append(f"{model} is not a model name; use {', '.join(MODELS)}")
         elif not isinstance(serial, (str, int)) or isinstance(serial, bool) or not str(serial).strip():
             problems.append(f"{model} needs one serial, written as {model}: K1234")
         else:
             serials[model] = str(serial).strip().upper()
-    if missing := [m for m in MODELS if m not in serials and m not in {str(k).strip().upper() for k in listed}]:
+    if missing := [m for m in MODELS if m not in given]:
         problems.append(f"no serial for {', '.join(missing)}; each model needs one")
-    seen: dict[str, str] = {}
+    first_with: dict[str, str] = {}  # serial -> the first model that has it
     for model, serial in serials.items():
-        if serial in seen:
-            problems.append(f"{serial} is given for both {seen[serial]} and {model}")
-        seen.setdefault(serial, model)
+        if (first := first_with.setdefault(serial, model)) != model:
+            problems.append(f"{serial} is given for both {first} and {model}")
+    return serials
 
-    question = data.get("question")
-    if not isinstance(question, str) or not question.strip():
-        problems.append("'question' is empty")
-        question = ""
 
-    keywords: list[Keyword] = []
-    raw = data.get("keywords")
-    if not isinstance(raw, list) or not raw:
+def _read_keywords(listed: Any, problems: list[str]) -> tuple[Keyword, ...]:
+    if not isinstance(listed, list) or not listed:
         problems.append("'keywords' must list at least one keyword")
-        raw = []
-    for item in raw:
+        return ()
+    keywords: dict[str, Keyword] = {}  # normalised term -> keyword, in the file's order
+    for item in listed:
         try:
-            kw = Keyword.parse(item)
+            keyword = Keyword.parse(item)
         except (ValueError, AttributeError, TypeError) as exc:
             problems.append(f"keyword {exc}")
             continue
-        if any(kw.forms()[0] == k.forms()[0] for k in keywords):
-            problems.append(f"keyword {kw.term!r} is listed twice")
-            continue
-        keywords.append(kw)
+        if keywords.setdefault(keyword.forms()[0], keyword) is not keyword:
+            problems.append(f"keyword {keyword.term!r} is listed twice")
+    return tuple(keywords.values())
 
-    image = data.get("image")
-    if not isinstance(image, str) or not image.strip():
-        problems.append("'image' must give the description of one knowledge-base image")
-        image = ""
 
+def _read_text(value: Any, problem: str, problems: list[str]) -> str:
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    problems.append(problem)
+    return ""
+
+
+def load(path: Path = settings.SMOKE_INPUTS) -> Config:
+    """test_data/smoke.yaml, checked. Raises ConfigError naming every problem at once, so a typo stops
+    the run before a call is placed."""
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data = data if isinstance(data, dict) else {}
+    problems: list[str] = []
+    config = Config(
+        serials=_read_serials(data.get("serials"), problems),
+        question=_read_text(data.get("question"), "'question' is empty", problems),
+        keywords=_read_keywords(data.get("keywords"), problems),
+        image=" ".join(_read_text(data.get("image"), "'image' must give the description of one knowledge-base image",
+                                  problems).split()),
+    )
     if problems:
         raise ConfigError(f"{path.name} is not valid:\n  " + "\n  ".join(problems))
-    return Config(serials=serials, question=question.strip(), keywords=tuple(keywords),
-                  image=" ".join(image.split()))
+    return config
 
 
 @dataclass
@@ -130,7 +127,7 @@ class Selection:
 
 
 def choose(seed: int | None = None, config: Config | None = None) -> Selection:
-    """Check kb/smoke.yaml, then pick the model (and so the serial)."""
+    """Check test_data/smoke.yaml, then pick the model (and so the serial)."""
     config = config or load()  # raises before any call if the file is malformed
     if seed is None:
         seed = int(os.getenv("KB_SEED") or random.SystemRandom().randrange(1, 10**9))
@@ -143,3 +140,15 @@ def choose(seed: int | None = None, config: Config | None = None) -> Selection:
         model = random.Random(seed).choice(SMOKE_MODELS)
     return Selection(seed=seed, model=model, serial=config.serials[model], question=config.question,
                      keywords=config.keywords, pinned="KB_MODEL" if pin else "", image=config.image)
+
+
+def sms_number_problem(sms_phone: str, caller_phone: str) -> str | None:
+    """Why SMS_TEST_PHONE cannot be used, or None. Checked before the call is made."""
+    if not sms_phone.strip():
+        return (f"SMS_TEST_PHONE is not set: {settings.how_to_set(['SMS_TEST_PHONE'])}, to the number that should "
+                "receive the test text. It must differ from TEST_CALLER_PHONE.")
+    if len(digits(sms_phone)) not in (10, 11):
+        return "SMS_TEST_PHONE must be a 10-digit number (an optional leading 1 is fine)."
+    if last10(sms_phone) == last10(caller_phone):
+        return "SMS_TEST_PHONE is the same as the caller's number (TEST_CALLER_PHONE); the text must go to a different one."
+    return None

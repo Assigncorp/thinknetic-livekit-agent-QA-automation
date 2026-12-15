@@ -3,7 +3,7 @@
 Read this first in every session. Ask your agent to "read agent.md" at the start, because no tool loads this file automatically.
 [README.md](README.md) is the guide for people: how to run the suite, the environments, every checkpoint, the report and CI. This file gives you the map of the code and the rules for working in it.
 
-Last checked against commit `b98e04d` on `develop-phase1_basic` (2026-12-07). If the code has moved on since then, trust the code and update this file.
+Last checked on 2026-12-15, after the move to the `src/` layout on `develop-phase1_basic`. If the code has moved on since then, trust the code and update this file.
 
 ---
 
@@ -12,7 +12,7 @@ Last checked against commit `b98e04d` on `develop-phase1_basic` (2026-12-07). If
 - **Black-box QA for a deployed voice agent.** The agent under test is the Etnyre ChipSpreader support assistant (`enterprises-product-support-assistant`), running on LiveKit Cloud. Its source lives in a separate repo (`thinknetic-livekit-agents`). The product-page UI test (Playwright) also lives in its own repo.
 - **One suite, the smoke test:** offline unit checks first, then **one live call** through the LiveKit SDK with **17 timed checkpoints**, then an HTML report. A failed call is retried once in a fresh room.
 - **Stack:** Python ≥ 3.11 managed with `uv`; pytest and pytest-asyncio; `livekit` and `livekit-api`; PyYAML; python-dotenv. The `lk` CLI reads the agent's own worker logs.
-- **Size:** about 3,900 lines across 25 tracked files. The flat layout below is deliberate.
+- **Size:** nine modules in one flat package, `src/livekit_qa/`. The flat layout below is deliberate.
 
 ## 2. Safety rule: the live call is real
 
@@ -29,16 +29,16 @@ Last checked against commit `b98e04d` on `develop-phase1_basic` (2026-12-07). If
 
 | Command | Live call? | What it does |
 |---|---|---|
-| `make unit` | no | 117 offline tests (`pytest -m offline`) → `report-internal/junit-unit.xml` |
+| `make unit` | no | 137 offline tests (`pytest -m offline`) → `report-internal/junit-unit.xml` |
 | `make check-env` | no | Lists each setting and where it came from (secrets shown as "set"). Fails if a required one is missing. |
 | `make report` | no | Builds `report/index.html` and `report-internal/index.html` from whatever is on disk. Never fails on missing input. |
-| `make install` / `make clean` | no | `uv sync` in `tests/sdk` / delete `report/`, `report-internal/` and caches |
+| `make install` / `make clean` | no | `uv sync` / delete `report/`, `report-internal/` and caches |
 | `make kb` | **yes** | The live call only (`pytest -m live`) |
 | `make test` | **yes** | check-env → unit → kb → report |
 | `make smoke` | **yes** | clean → install → check-env → unit → kb → report (the same steps as CI) |
 
-- One offline test: `cd tests/sdk && uv run pytest -m offline tests/test_validator.py -k whole_words`
-- A tool script: `uv run --project tests/sdk python tools/check_env.py`
+- One offline test: `uv run pytest -m offline tests/unit/test_keyword_validator.py -k whole_words`
+- A module as a script: `PYTHONPATH=src uv run python -m livekit_qa.settings` (the package is run from `src/`, not installed)
 - Modifiers: `QA_ENV=prod` (environment), `KB_SEED=<n>` (repeat a run's model), `KB_MODEL=FHRC28` (pin the model), `KB_RETRIES` (default 1).
 
 ## 4. Layout
@@ -48,27 +48,33 @@ Last checked against commit `b98e04d` on `develop-phase1_basic` (2026-12-07). If
 ├── agent.md                     this file
 ├── README.md                    the human guide (running, environments, checkpoints, report, CI)
 ├── Makefile                     every entry point; QA_ENV defaults to nonprod
+├── pyproject.toml, uv.lock      the uv project; pytest finds the package through pythonpath = ["src"]
 ├── .env.example                 the settings layout; copy to .env (gitignored, laptops only)
 ├── .github/workflows/smoke.yml  the "qa" workflow: triggers, settings from secrets, Pages
-├── kb/smoke.yaml                the call's fixed inputs: 4 serials, the question, keywords, the image
-├── tests/sdk/                   the uv project (pyproject.toml, uv.lock); pytest runs from here
-│   ├── conftest.py              env.load() before any import; `product` and `caller` fixtures
-│   ├── lkqa/                    the library
-│   │   ├── env.py               QA_ENV, setting names and sources, NONPROD_DEFAULTS, REQUIRED, SECRETS
-│   │   ├── smoke.py             loads and validates kb/smoke.yaml; choose() picks model + serial (seeded)
-│   │   ├── kbcall.py            the 17-checkpoint call: caller logic, phrase lists, Attempt/Checkpoint
-│   │   ├── call.py              the LiveKit room: token + agent dispatch, turns, agent state, display_images RPC
-│   │   ├── agentlogs.py         `lk agent logs` tail (LogTail); parsers for texts, callbacks, images, call record; masking
-│   │   ├── validator.py         the keyword check: normalisation, whole-word match, synonyms
-│   │   └── expect.py            LiveKit-style expect() over the recorded events; text_matches()
-│   └── tests/
-│       ├── test_kb_call.py      the live call (marker: live)
-│       └── test_smoke.py, test_validator.py, test_images.py, test_agentlogs.py, test_env.py  (marker: offline)
-├── tools/check_env.py           make check-env
-├── tools/build_report.py        report/index.html (management) + report-internal/index.html (engineers)
+├── src/livekit_qa/              the package (a namespace package: no __init__.py needed)
+│   ├── settings.py              QA_ENV, setting names and sources, NONPROD_DEFAULTS, REQUIRED, SECRETS, all paths; make check-env
+│   ├── smoke_inputs.py          loads and validates smoke.yaml; choose() picks model + serial (seeded); sms_number_problem
+│   ├── call_flow.py             the 17 checkpoints: run_attempt, Attempt/Checkpoint, the checks on the agent's logs
+│   ├── dialogue.py              phrase patterns, caller lines, and the Rule tables that map a turn to a reply
+│   ├── livekit_client.py        the LiveKit room: token + agent dispatch, turns, agent state, display_images RPC
+│   ├── agent_logs_client.py     LogTail follows `lk agent logs`; CallEvents reads the lines in one pass (_HANDLERS)
+│   ├── keyword_validator.py     the keyword check: normalisation, whole-word match, synonyms
+│   ├── html_report.py           report/index.html (management) + report-internal/index.html (engineers); make report
+│   └── helpers.py               shared helpers: phone numbers (last10, mask, redact), wait_until, mmss
+├── test_data/smoke.yaml         the call's fixed inputs: 4 serials, the question, keywords, the image
+├── tests/
+│   ├── conftest.py              settings.load() before any import; `product` and `caller` fixtures
+│   ├── unit/test_*.py           offline tests, one file per module (marker: offline)
+│   └── live/test_kb_call.py     the live call (marker: live)
 ├── report/                      gitignored output: the call report, published to GitHub Pages
 └── report-internal/             gitignored output: unit results, call and worker logs, never published
 ```
+
+How the code is organised:
+
+- **Reply tables** (`dialogue.py`): each stage has an ordered tuple of `Rule`s, and the first that fits the agent's turn gives the caller's reply. `_Flow.negotiate` runs a table until a rule gives a result.
+- **Log handlers** (`agent_logs_client.py`): `_HANDLERS` maps the first word of a log message to the `CallEvents` method that reads it.
+- **Put a helper used by more than one module in `helpers.py`**, and every path in `settings.py`.
 
 ## 5. Code-flow map
 
@@ -77,13 +83,13 @@ Last checked against commit `b98e04d` on `develop-phase1_basic` (2026-12-07). If
 ```mermaid
 flowchart TD
     A["make smoke"] --> B["clean<br/>remove report/, report-internal/, caches"]
-    B --> C["install<br/>uv sync in tests/sdk"]
-    C --> D["check-env<br/>tools/check_env.py"]
+    B --> C["install<br/>uv sync"]
+    C --> D["check-env<br/>livekit_qa.settings"]
     D -->|"a required setting is missing"| R
     D -->|ok| E["unit<br/>pytest -m offline"]
     E -->|"any failure"| R
-    E -->|pass| F["kb<br/>pytest -m live<br/>tests/test_kb_call.py"]
-    F --> R["report<br/>tools/build_report.py<br/>always runs, pass or fail"]
+    E -->|pass| F["kb<br/>pytest -m live<br/>tests/live/test_kb_call.py"]
+    F --> R["report<br/>livekit_qa.html_report<br/>always runs, pass or fail"]
     R --> X["exit code = the run's verdict"]
 ```
 
@@ -97,61 +103,60 @@ flowchart LR
         mk["Makefile"]
         wf["smoke.yml (CI)"]
     end
-    subgraph sg_tools["tools/"]
-        t_env["check_env.py"]
-        t_rep["build_report.py"]
+    subgraph sg_tests["tests/"]
+        t_live["live/test_kb_call.py"]
+        t_off["unit/test_*.py<br/>offline"]
     end
-    subgraph sg_tests["tests/sdk/tests/"]
-        t_live["test_kb_call.py<br/>live"]
-        t_off["5 offline test files"]
+    subgraph sg_pkg["src/livekit_qa/"]
+        m_set["settings.py"]
+        m_in["smoke_inputs.py"]
+        m_flow["call_flow.py"]
+        m_dlg["dialogue.py"]
+        m_call["livekit_client.py"]
+        m_logs["agent_logs_client.py"]
+        m_val["keyword_validator.py"]
+        m_rep["html_report.py"]
+        m_help["helpers.py"]
     end
-    subgraph sg_lkqa["tests/sdk/lkqa/"]
-        m_env["env.py"]
-        m_smoke["smoke.py"]
-        m_kb["kbcall.py"]
-        m_call["call.py"]
-        m_logs["agentlogs.py"]
-        m_val["validator.py"]
-        m_exp["expect.py"]
-    end
-    m_conf["conftest.py<br/>env.load + fixtures"]
-    d_yaml[("kb/smoke.yaml")]
+    m_conf["tests/conftest.py<br/>settings.load + fixtures"]
+    d_yaml[("test_data/smoke.yaml")]
     d_env[(".env")]
     x_lk["lk CLI<br/>lk agent logs"]
     x_sdk["LiveKit SDK"]
 
     wf --> mk
-    mk --> t_env & t_live & t_off & t_rep
-    t_env --> m_env
-    m_conf --> m_env
-    t_live --> m_smoke & m_kb & m_exp & m_logs & m_call & m_env
-    t_off --> m_smoke & m_val & m_logs & m_kb & m_env
-    m_kb --> m_call & m_logs & m_val & m_exp & m_env
-    m_smoke --> m_val & m_env
-    m_smoke --> d_yaml
-    m_env --> d_env
+    mk --> m_set & t_live & t_off & m_rep
+    m_conf --> m_set
+    t_live --> m_in & m_flow & m_dlg & m_set
+    t_off --> m_in & m_val & m_logs & m_flow & m_dlg & m_set & m_help
+    m_flow --> m_dlg & m_call & m_logs & m_val & m_in & m_set & m_help
+    m_in --> m_val & m_set & m_help
+    m_dlg & m_logs & m_val & m_rep --> m_help
+    m_rep --> m_set
+    m_in --> d_yaml
+    m_set --> d_env
     m_logs --> x_lk
     m_call --> x_sdk
 ```
 
-### 5.3 Inside the live call: `test_kb_steps_call` → `kbcall.run_attempt`
+### 5.3 Inside the live call: `test_kb_steps_call` → `call_flow.run_attempt`
 
 ```mermaid
 flowchart TD
-    S["test_kb_call.test_kb_steps_call<br/>skip if LiveKit keys missing, fail if a setting is missing<br/>agentlogs.sms_number_problem<br/>smoke.choose: seed, model, serial"] --> L0
+    S["test_kb_call.test_kb_steps_call<br/>skip if LiveKit keys missing, fail if a setting is missing<br/>smoke_inputs.sms_number_problem<br/>smoke_inputs.choose: seed, model, serial"] --> L0
 
-    subgraph sg_att["kbcall.run_attempt: one attempt in a fresh room, stopped after 8 min"]
-        L0["agentlogs.LogTail.start<br/>follows lk agent logs for the whole call"] --> C1
-        C1["1 call_started<br/>call.agent_token + Call.connect, agent within 15 s"] --> C2
+    subgraph sg_att["call_flow.run_attempt: one attempt in a fresh room, stopped after 8 min"]
+        L0["_follow_logs: LogTail.start<br/>follows lk agent logs for the whole call"] --> C1
+        C1["1 call_started<br/>_connect: agent_token + Call.connect, agent within 15 s"] --> C2
         C2["2 greeted<br/>first agent turn within 30 s"] --> C3
-        C3["3 question_asked<br/>_intake: serial read-back, recap, product pick"] --> C4
+        C3["3 question_asked<br/>_greet_and_ask, _intake: serial read-back, recap, product pick"] --> C4
         C4["4 answer_received<br/>_collect_answer: one step per turn, until every keyword"] --> C5
-        C5["5 answer_valid<br/>validator.validate"] --> C6
+        C5["5 answer_valid<br/>keyword_validator.validate"] --> C6
         C6["6 image_triggered<br/>_check_image_triggered"] --> C7
         C7["7 image_requested<br/>_request_image"] --> C8
-        C8["8 text_asked<br/>_request_text"] --> C9
+        C8["8 text_asked<br/>negotiate(text_rules)"] --> C9
         C9["9 text_triggered<br/>_check_text_triggered"] --> C10
-        C10["10 callback_asked<br/>_request_callback"] --> C11
+        C10["10 callback_asked<br/>negotiate(callback_rules)"] --> C11
         C11["11 callback_task_created<br/>_check_callback_task"] --> C12
         C12["12 thanks_sent"] --> C13
         C13["13-14 feedback_asked / feedback_answered<br/>_feedback, optional"] --> C15
@@ -160,44 +165,44 @@ flowchart TD
         C2 -.->|fail| FIN
         C3 -.->|fail| FIN
         FIN["finally: Call.hang_up"] --> C17
-        C17["17 call_log_complete<br/>_worker_logs: LogTail.finish, then _check_call_log"] --> C16
-        C16["16 text_valid<br/>_worker_logs: validate the texted message"] --> W
-        W["_write_call_log<br/>report-internal/call-log-attempt-N.txt<br/>report-internal/worker-log-attempt-N.txt<br/>unreached checkpoints marked failed"]
+        C17["17 call_log_complete<br/>_after_the_call: LogTail.finish, then _check_call_log"] --> C16
+        C16["16 text_valid<br/>_check_text_content: validate the texted message"] --> W
+        W["_write_logs<br/>report-internal/call-log-attempt-N.txt<br/>report-internal/worker-log-attempt-N.txt<br/>unreached checkpoints marked failed"]
     end
 
     W --> P{"attempt passed?"}
     P -->|"no, and a retry is left"| L0
-    P -->|"yes, or no retries left"| J["report/data/kb-smoke.json<br/>then the expect() assertions"]
+    P -->|"yes, or no retries left"| J["report/data/kb-smoke.json<br/>then the assertions"]
 ```
 
 Any exception, and the 8-minute deadline, also land in `finally`. The checkpoint after the call that broke reads "not reached".
 
 Where each checkpoint gets its verdict:
 
-| # | Checkpoint | Set in (`kbcall.py`) | Judged from |
+| # | Checkpoint | Set in (`call_flow.py`) | Judged from |
 |---|---|---|---|
-| 1 | `call_started` | `run_attempt` | the room: an AGENT participant joined |
-| 2 | `greeted` | `run_attempt` | the transcript |
-| 3 | `question_asked` | `_intake` | the transcript (phrase lists `READY`, `RECAP`, `READ_BACK`, …) |
+| 1 | `call_started` | `_connect` | the room: an AGENT participant joined |
+| 2 | `greeted` | `_greet_and_ask` | the transcript |
+| 3 | `question_asked` | `_intake` | the transcript (`dialogue.intake_rules`) |
 | 4 | `answer_received` | `_collect_answer` | the transcript |
-| 5 | `answer_valid` | `run_attempt` → `validator.validate` | keywords in the answer turns |
-| 6 | `image_triggered` | `_check_image_triggered` | agent logs (`agentlogs.image_pushes`) **and** caller screen (`Call.images`) |
-| 7 | `image_requested` | `_request_image` | agent logs (`agentlogs.image_requests`) **and** caller screen, matched by `_same_image` |
-| 8 | `text_asked` | `_request_text` | the transcript (`TEXT_SENT`, `TEXT_FAILED`) |
-| 9 | `text_triggered` | `_check_text_triggered` | agent logs (`sent_texts`, `texts_to`), before thanks |
-| 10 | `callback_asked` | `_request_callback` | the transcript (`CALLBACK_DONE`) |
-| 11 | `callback_task_created` | `_check_callback_task` | agent logs (`callback_tasks`, `callback_created`: 2xx, caller's number) |
-| 12 | `thanks_sent` | `run_attempt` | the caller said it |
+| 5 | `answer_valid` | `_run_call` → `keyword_validator.validate` | keywords in the answer turns |
+| 6 | `image_triggered` | `_check_image_triggered` | agent logs (`CallEvents.image_pushes`) **and** caller screen (`Call.images`) |
+| 7 | `image_requested` | `_request_image` | agent logs (`CallEvents.image_requests`) **and** caller screen, matched by `same_image` |
+| 8 | `text_asked` | `_Flow.negotiate` | the transcript (`dialogue.text_rules`) |
+| 9 | `text_triggered` | `_check_text_triggered` | agent logs (`CallEvents.texts_to`), before thanks |
+| 10 | `callback_asked` | `_Flow.negotiate` | the transcript (`dialogue.callback_rules`) |
+| 11 | `callback_task_created` | `_check_callback_task` | agent logs (`CallEvents.callback_created`: 2xx, caller's number) |
+| 12 | `thanks_sent` | `_run_call` | the caller said it |
 | 13–14 | `feedback_asked`, `feedback_answered` | `_feedback` | the transcript. **Optional:** a miss is noted, not failed |
 | 15 | `call_closed` | `_wait_close` | the room: agent left or room deleted |
-| 16 | `text_valid` | `_worker_logs` → `validate` | the texted message from the agent logs |
-| 17 | `call_log_complete` | `_check_call_log` | agent logs (`agentlogs.call_record`: analysed, summary + notes, webhook 2xx) |
+| 16 | `text_valid` | `_check_text_content` | the texted message from the agent logs |
+| 17 | `call_log_complete` | `_check_call_log` | agent logs (`CallEvents.call_record`: analysed, summary + notes, webhook 2xx) |
 
 ### 5.4 What crosses the wire during a call
 
 ```mermaid
 sequenceDiagram
-    participant T as Test caller (kbcall + call.Call)
+    participant T as Test caller (call_flow + livekit_client.Call)
     participant R as LiveKit room
     participant A as Deployed agent
     participant L as lk agent logs (LogTail)
@@ -218,13 +223,13 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    Y[("kb/smoke.yaml")] -->|"smoke.load + choose"| SEL["Selection<br/>seed, model, serial,<br/>question, keywords, image"]
-    SEL --> RA["kbcall.run_attempt"]
+    Y[("test_data/smoke.yaml")] -->|"smoke_inputs.load + choose"| SEL["Selection<br/>seed, model, serial,<br/>question, keywords, image"]
+    SEL --> RA["call_flow.run_attempt"]
     RA --> ATT["Attempt.as_dict<br/>SMS and caller numbers masked"]
     ATT --> J[("report/data/kb-smoke.json")]
     RA --> LG[("report-internal/<br/>call-log-attempt-N.txt<br/>worker-log-attempt-N.txt")]
     U["pytest -m offline"] --> JU[("report-internal/junit-unit.xml")]
-    J --> BR["tools/build_report.py"]
+    J --> BR["livekit_qa.html_report"]
     JU --> BR
     LG --> BR
     BR --> H1["report/index.html<br/>management: the call only<br/>published to GitHub Pages"]
@@ -233,7 +238,7 @@ flowchart LR
 
 `pytest -m live` also writes `report/data/junit-kb.xml`. The report builder doesn't read it. The schema the report reads is `Attempt.as_dict()` plus the wrapper that `test_kb_call.py` writes.
 
-### 5.6 How a setting is resolved (`env.load`)
+### 5.6 How a setting is resolved (`settings.load`)
 
 ```mermaid
 flowchart TD
@@ -271,13 +276,14 @@ Runs on the same environment queue behind each other (`concurrency: qa-<ENV>`). 
 
 ## 6. Design decisions (don't undo without asking)
 
-- **The answer check is keyword-only and deterministic** ([validator.py](tests/sdk/lkqa/validator.py)). Every keyword, or one of its synonyms, must appear as whole words, in any order. There is no LLM judge, question bank, image list or set of KB documents. Don't propose any of these unless the user raises it. **Fix a false failure** by adding a synonym in `kb/smoke.yaml`, or a normalisation rule in `validator.py` when it's a general spoken-form issue.
-- **Fixed inputs.** There is one question and one image (`Operator control panel or console`), both in `kb/smoke.yaml`. The only random choice is the model, FHRC28 or FHRC36 (seeded). `KB_MODEL` can pin any of the four.
+- **The answer check is keyword-only and deterministic** ([keyword_validator.py](src/livekit_qa/keyword_validator.py)). Every keyword, or one of its synonyms, must appear as whole words, in any order. There is no LLM judge, question bank, image list or set of KB documents. Don't propose any of these unless the user raises it. **Fix a false failure** by adding a synonym in `test_data/smoke.yaml`, or a normalisation rule in `keyword_validator.py` when it's a general spoken-form issue.
+- **Fixed inputs.** There is one question and one image (`Operator control panel or console`), both in `test_data/smoke.yaml`. The only random choice is the model, FHRC28 or FHRC36 (seeded). `KB_MODEL` can pin any of the four.
 - **Each model has its own product and image store.** The image is confirmed only in FHRC28's and FHRC36's stores. When an image check fails, find which model ran and its `kb_id` (`searching_images kb_id=…` in the worker log) before blaming the question. Both image checks hard-fail. They are never skipped.
 - **Two environments only:** nonprod (setting names without a prefix) and prod (`PROD_` prefix). The names are the same in `.env` and in GitHub.
 - **CI reads settings straight from repository secrets and variables.** It never reads or writes a `.env`, and there is no `ENV_FILE`. Keep non-secret settings (agent name, product IDs, `ORG_SLUG`) as **variables**: GitHub masks a secret's value everywhere in the logs, and `ORG_SLUG` = `e`. Nonprod needs only its four secrets because of `NONPROD_DEFAULTS`.
-- **Two reports.** `report/` is for management and is published. `report-internal/` is for engineers and is never published. Phone numbers are masked (`agentlogs.mask` / `redact`) in anything that goes into `report/`. Secrets are never printed.
-- **The layout stays flat on purpose.** An `src/` package restructure was tried and rolled back. Ask before reorganising anything. When structure does change, the user wants a standard, recognisable layout with specific file names, but no one-concept-per-file sprawl.
+- **Two reports.** `report/` is for management and is published. `report-internal/` is for engineers and is never published. Phone numbers are masked (`helpers.mask` / `redact`) in anything that goes into `report/`. Secrets are never printed.
+- **The layout is the user's choice** (2026-12-15): standard `src/` + `tests/` + `test_data/`, one flat package, few files with specific names, no `__init__.py`. A larger multi-package `src/` restructure was rolled back on 2026-12-02. Ask before reorganising anything, and don't split modules into one-concept files.
+- **Data structures are used where they simplify the code** (rule tables, handler maps, sets, counters), not for their own sake.
 
 ## 7. Branches and CI
 
@@ -300,34 +306,30 @@ feature branch (e.g. develop-phase1_basic) --PR--> develop --PR--> master
 - Docstrings and comments are plain English and explain *why*. Text that ends up in the report is written for non-engineers.
 - A broad `except` only appears with `# noqa: BLE001 - <reason>`, and the failure is recorded (in a checkpoint detail, `attempt.error` or `worker_log_note`), never swallowed.
 - Settings are read with `os.getenv(X) or default`, so a blank value counts as unset.
-- `build_report.py` never fails because an input is missing. It shows "Did not run" instead.
+- `html_report.py` never fails because an input is missing. It shows "Did not run" instead.
 - One event loop for the whole session (pyproject `asyncio_default_*_loop_scope = "session"`), because the LiveKit SDK binds its handles to their loop.
 
 **Tests**
 - Every test module sets `pytestmark = pytest.mark.offline` or `pytest.mark.live`. Offline tests must never touch the network.
 - Test names read as sentences: `test_a_bad_file_fails_before_any_call`.
-- Log fixtures in `test_agentlogs.py` copy real `lk agent logs` lines. When the agent's log format changes, update them with real lines.
+- Log fixtures in `test_agent_logs_client.py` copy real `lk agent logs` lines. When the agent's log format changes, update them with real lines.
 
 **Where to make a change**
 
 | To change… | Edit | Check offline with |
 |---|---|---|
-| the question, keywords, synonyms, image or serials | `kb/smoke.yaml` only, no code | `make unit` (test_smoke, test_validator) |
-| how spoken forms normalise (numbers, units, plurals) | `validator.py` | `make unit` (test_validator) |
-| how the caller reads the agent's wording | phrase lists at the top of `kbcall.py` (`READY`, `TEXT_OFFER`, `FEEDBACK_ASK`, …) | `make unit`; a live run only with an OK |
-| what the caller says | the "what the caller says" constants in `kbcall.py` | `make unit` |
-| a timeout | the `*_S` constants at the top of `kbcall.py` | `make unit` |
-| parsing of the agent's logs | regexes and parsers in `agentlogs.py` | `make unit` (test_agentlogs) |
-| a setting | `env.py` (`REQUIRED` / `PER_ENV` / `SECRETS`), the settings step in `smoke.yml` (both the `env:` map and the `for name in` list), `.env.example`, README "Settings in CI" | `make unit` (test_env checks the workflow against `env.PER_ENV`) |
-| a checkpoint | `kbcall.CHECKPOINTS` (and `OPTIONAL`), a `flow.mark(...)` call, the README checkpoint table | `make unit`, `make report` |
-| the report | `tools/build_report.py`. Its input schema is `Attempt.as_dict()` | `make report` (re-renders from the existing `report/data/`) |
+| the question, keywords, synonyms, image or serials | `test_data/smoke.yaml` only, no code | `make unit` (test_smoke_inputs, test_keyword_validator) |
+| how spoken forms normalise (numbers, units, plurals) | `keyword_validator.py` | `make unit` (test_keyword_validator) |
+| how the caller reads the agent's wording | the phrase patterns at the top of `dialogue.py` (`READY`, `TEXT_OFFER`, `FEEDBACK_ASK`, …) | `make unit` (test_dialogue); a live run only with an OK |
+| what the caller says, or when | the caller lines and `Rule` tables in `dialogue.py`. Order matters: the first rule that fits wins | `make unit` (test_dialogue) |
+| a timeout | the `*_S` constants at the top of `call_flow.py` | `make unit` |
+| parsing of the agent's logs | a `CallEvents` method and its `_HANDLERS` entry in `agent_logs_client.py` | `make unit` (test_agent_logs_client) |
+| a setting | `settings.py` (`REQUIRED` / `PER_ENV` / `SECRETS`), the settings step in `smoke.yml` (both the `env:` map and the `for name in` list), `.env.example`, README "Settings in CI" | `make unit` (test_settings checks the workflow against `settings.PER_ENV`) |
+| a checkpoint | `call_flow.CHECKPOINTS` (and `OPTIONAL`), a `flow.mark(...)` call, the README checkpoint table | `make unit`, `make report` |
+| the report | `html_report.py`. Its input schema is `Attempt.as_dict()` | `make report` (re-renders from the existing `report/data/`) |
 
 When behaviour changes, update [README.md](README.md) in the same change: it documents every checkpoint, command and setting. Update this file too if the map changes.
 
-## 9. Known latent issues (left unfixed on purpose)
+## 9. CI tool version
 
-These were found during an earlier "don't change behaviour" pass and reported instead of fixed. Each fix changes behaviour, so **fix one only with the user's OK**:
-
-1. [test_kb_call.py:33](tests/sdk/tests/test_kb_call.py#L33): `int(os.getenv("KB_RETRIES", "1"))` crashes when `KB_RETRIES` is set but blank. The rest of the code uses `os.getenv(X) or default`.
-2. [smoke.yml:179](.github/workflows/smoke.yml#L179): CI installs the `lk` CLI unpinned, through `curl … | bash`.
-3. [smoke.yml:107](.github/workflows/smoke.yml#L107): `inputs.suite` is inlined into a `run:` script instead of being passed through `env:` (the injection-prone pattern; the choice input limits it today).
+CI installs one fixed `lk` release, checked against its SHA-256 (`LK_VERSION` and `LK_SHA256` in [smoke.yml](.github/workflows/smoke.yml)). To upgrade, change both.

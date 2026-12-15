@@ -2,12 +2,12 @@
 The LiveKit KB-steps smoke call - one live call to the deployed agent.
 
 Picks FHRC28 or FHRC36 at random (seed logged; KB_SEED / KB_MODEL reproduce or pin it) and
-calls with that model's serial from kb/smoke.yaml. Asks that file's one question and checks the
+calls with that model's serial from test_data/smoke.yaml. Asks that file's one question and checks the
 answer for its keywords. Then asks to see that file's one image and checks that exact image is
 shown. A failed call is retried once in a fresh
 room; both attempts land in the report.
 
-Results: report/data/kb-smoke.json -> tools/build_report.py -> report/index.html.
+Results: report/data/kb-smoke.json -> livekit_qa.html_report -> report/index.html.
 """
 
 from __future__ import annotations
@@ -19,25 +19,22 @@ from datetime import datetime, timezone
 
 import pytest
 
-from lkqa import env
-from lkqa.agentlogs import sms_number_problem
-from lkqa.call import missing_credentials
-from lkqa.env import ROOT
-from lkqa.expect import RunResult
-from lkqa.kbcall import FEEDBACK_ASK, run_attempt
-from lkqa.smoke import choose
+from livekit_qa import settings
+from livekit_qa.call_flow import run_attempt
+from livekit_qa.dialogue import FEEDBACK_ASK, says
+from livekit_qa.smoke_inputs import choose, sms_number_problem
 
 pytestmark = pytest.mark.live
 
-RESULT = ROOT / "report" / "data" / "kb-smoke.json"
-RETRIES = int(os.getenv("KB_RETRIES", "1"))
+RESULT = settings.CALL_RESULT
+RETRIES = int(os.getenv("KB_RETRIES") or 1)
 
 
 async def test_kb_steps_call(product, caller):
-    if missing := missing_credentials():
-        pytest.skip(f"LiveKit credentials missing: {env.how_to_set(missing)} (QA_ENV={env.name()})")
-    if missing := env.missing():
-        pytest.fail(f"settings missing: {env.how_to_set(missing)} (QA_ENV={env.name()})", pytrace=False)
+    if missing := settings.missing(settings.CREDENTIALS):
+        pytest.skip(f"LiveKit credentials missing: {settings.how_to_set(missing)} (QA_ENV={settings.name()})")
+    if missing := settings.missing():
+        pytest.fail(f"settings missing: {settings.how_to_set(missing)} (QA_ENV={settings.name()})", pytrace=False)
 
     sms_phone = os.getenv("SMS_TEST_PHONE", "")
     if problem := sms_number_problem(sms_phone, caller["phone"]):
@@ -45,7 +42,7 @@ async def test_kb_steps_call(product, caller):
 
     started = datetime.now(timezone.utc)
     selection = choose()
-    print(f"\n[kb] env={env.name()} agent={os.environ['AGENT_NAME']} "
+    print(f"\n[kb] env={settings.name()} agent={os.environ['AGENT_NAME']} "
           f"seed={selection.seed} (KB_SEED={selection.seed} reproduces this run) "
           f"model={selection.model} serial={selection.serial} "
           f"keywords={', '.join(k.term for k in selection.keywords)} "
@@ -54,8 +51,7 @@ async def test_kb_steps_call(product, caller):
 
     attempts = []
     for number in range(1, RETRIES + 2):
-        attempt = await run_attempt(number, selection.question, selection.keywords, selection.serial,
-                                    selection.model, product, caller, rng, sms_phone, selection.image)
+        attempt = await run_attempt(number, selection, product, caller, rng, sms_phone)
         attempts.append(attempt)
         if attempt.passed:
             break
@@ -65,7 +61,7 @@ async def test_kb_steps_call(product, caller):
 
     RESULT.parent.mkdir(parents=True, exist_ok=True)
     RESULT.write_text(json.dumps({
-        "environment": env.name(),
+        "environment": settings.name(),
         "startedAt": started.isoformat(),
         "finishedAt": datetime.now(timezone.utc).isoformat(),
         "passed": final.passed,
@@ -73,17 +69,16 @@ async def test_kb_steps_call(product, caller):
         "selection": selection.as_dict(),
         "attempts": [a.as_dict() for a in attempts],
     }, indent=2, ensure_ascii=False), encoding="utf-8")
-    print(f"[kb] result -> {RESULT.relative_to(ROOT)}")
+    print(f"[kb] result -> {RESULT.relative_to(settings.ROOT)}")
 
-    # LiveKit-style assertions over the final attempt's recorded events.
     failed = [f"{c.name}: {c.detail}" for c in final.checkpoints.values() if not c.passed and not c.optional]
     if final.error:
         failed.append(f"error: {final.error}")
-    run = RunResult(final.events)
+    # The recorded transcript must agree with the checkpoints: the agent spoke first, and asked for the rating.
     if final.checkpoints["greeted"].passed:
-        run.expect.next_event().is_message(role="assistant")
+        assert final.events and final.events[0]["role"] == "agent", "the first turn of the call is not the agent's"
     if final.checkpoints["feedback_asked"].passed:
-        run.expect.contains_message(role="assistant", matching=FEEDBACK_ASK, what="rating request")
+        assert any(e["role"] == "agent" and says(e["text"], FEEDBACK_ASK) for e in final.events), "no rating request in the transcript"
     if final.validation and not final.validation.passed:
         failed += [f"  never said: {i.term}" for i in final.validation.failures]
     if final.text_validation and not final.text_validation.passed:

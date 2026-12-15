@@ -22,33 +22,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 AGENT_KIND = 4
-
-HOLDING_PHRASES = (
-    "let me check",
-    "let me look",
-    "let me pull",
-    "let me find",
-    "one moment",
-    "just a moment",
-    "give me a moment",
-    "give me a second",
-    "hold on",
-    "bear with me",
-    "let me get that",
-    "let me log",
-    "let me send",
-    "let me set",
-)
-
-
-def is_holding(text: str) -> bool:
-    """A short 'let me check' turn is the agent still looking, not the answer."""
-    low = text.lower()
-    return len(low) <= 60 and any(p in low for p in HOLDING_PHRASES)
-
-
-def missing_credentials() -> list[str]:
-    return [n for n in ("LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET") if not os.getenv(n)]
+RECONNECTING = 2  # rtc.ConnectionState.CONN_RECONNECTING
+DROP_WINDOW_S = 15  # the agent leaving this soon after our connection dropped is put down to the drop
 
 
 def agent_token(product: dict[str, str], caller: dict[str, str], room: str | None = None) -> tuple[str, str]:
@@ -121,6 +96,7 @@ class Call:
         self.agent_joined_at: float | None = None
         self.agent_left_at: float | None = None
         self.room_closed_at: float | None = None
+        self.dropped_at: float | None = None  # when our own connection to LiveKit last dropped
         self._closed = asyncio.Event()
         self._agent_joined = asyncio.Event()
         self._state_changed = asyncio.Event()
@@ -129,7 +105,6 @@ class Call:
         self.log_lines: list[str] = []
         self.images: list[dict[str, Any]] = []  # what the agent pushed to this caller's screen (display_images RPC)
         self.open_streams = 0
-        self.last_said_at = 0.0
         self._tasks: set[asyncio.Task] = set()
 
     async def connect(self, agent_join_timeout_s: float) -> None:
@@ -148,15 +123,15 @@ class Call:
         def _left(p: Any) -> None:
             self.note("participant", f"left {p.identity}")
             if p.identity == self.agent_identity and self.agent_left_at is None:
-                self.agent_left_at = self._now()
-                self._closed.set()
+                self.agent_left_at = self.now()
+                self._end()
 
         @room.on("disconnected")
         def _gone(*args: Any) -> None:
             self.note("room", f"disconnected {' '.join(str(a) for a in args)}".strip())
             if self.room_closed_at is None:
-                self.room_closed_at = self._now()
-            self._closed.set()
+                self.room_closed_at = self.now()
+            self._end()
 
         @room.on("participant_attributes_changed")
         def _attrs(changed: dict[str, str], p: Any) -> None:
@@ -196,6 +171,8 @@ class Call:
         @room.on("connection_state_changed")
         def _conn(state: Any) -> None:
             self.note("connection", str(state))
+            if int(state) == RECONNECTING:
+                self.dropped_at = self.now()
 
         self.t0 = asyncio.get_running_loop().time()
         self.started_at = datetime.now(timezone.utc)  # wall clock at t0: the call's start
@@ -239,17 +216,17 @@ class Call:
         if int(p.kind) == AGENT_KIND and self.agent_identity is None:
             self.agent_identity = p.identity
             self.agent_state = p.attributes.get("lk.agent.state")
-            self.agent_joined_at = self._now()
+            self.agent_joined_at = self.now()
             self._agent_joined.set()
 
-    def _now(self) -> float:
+    def now(self) -> float:
         return asyncio.get_running_loop().time()
 
     def ms(self, t: float | None) -> int | None:
         return None if t is None else int((t - self.t0) * 1000)
 
     async def _read_turn(self, reader: Any, sender: str) -> None:
-        opened = asyncio.get_running_loop().time()
+        opened = self.now()
         text = ""
         self.open_streams += 1
         try:
@@ -263,14 +240,14 @@ class Call:
         if not text or sender == self.room.local_participant.identity:
             return
         self.events.append({"role": "agent", "text": text, "openedMs": self.ms(opened),
-                            "atMs": self.ms(self._now()), "tag": ""})
+                            "atMs": self.ms(self.now()), "tag": ""})
         self._log("AGENT ", text)
         await self._turns.put((opened, text))
 
     def note(self, kind: str, text: str) -> None:
         """One line of what the room delivered, printed as it arrives and kept for the call log."""
         try:
-            at = (self.ms(self._now()) or 0) / 1000
+            at = (self.ms(self.now()) or 0) / 1000
         except RuntimeError:  # no running loop (late callback during teardown)
             at = 0.0
         line = f"{at:6.1f}s  {kind:<13} {text}"
@@ -279,7 +256,7 @@ class Call:
 
     def _log(self, who: str, text: str) -> None:
         """Each turn as it happens, in full, so a long call shows progress instead of looking hung."""
-        at = (self.ms(self._now()) or 0) / 1000  # once, so the printed line and the log line agree
+        at = (self.ms(self.now()) or 0) / 1000  # once, so the printed line and the log line agree
         print(f"  [call {at:6.1f}s] {who}: {text}", flush=True)
         self.log_lines.append(f"{at:6.1f}s  {who.strip().lower():<13} {text}")
 
@@ -312,21 +289,34 @@ class Call:
     @property
     def caller_spoke_last(self) -> bool:
         """The caller's last message has had no agent turn after it yet."""
-        for e in reversed(self.events):
-            if e["role"] in ("agent", "caller"):
-                return e["role"] == "caller"
-        return False
+        return bool(self.events) and self.events[-1]["role"] == "caller"
 
     @property
     def agent_waiting(self) -> bool:
         """Nothing streaming and the agent listening: it is the caller's turn."""
         return self.open_streams == 0 and self.agent_state in (None, "listening")
 
+    def _end(self) -> None:
+        """The agent is gone or the room is: wake whoever is waiting for either."""
+        self._closed.set()
+        self._state_changed.set()
+
+    def _end_reason(self) -> str:
+        """Why the call is over. After a dropped connection LiveKit may put a new agent in the room;
+        it knows nothing of this call, so the call cannot go on with it."""
+        ended = self.agent_left_at or self.room_closed_at
+        if self.dropped_at is not None and ended is not None and 0 <= ended - self.dropped_at <= DROP_WINDOW_S:
+            return (f"connection lost: the test caller's connection to LiveKit dropped at "
+                    f"{(self.ms(self.dropped_at) or 0) / 1000:.1f}s and the agent left the call")
+        return "the agent left the call"
+
     async def wait_listening(self, timeout_s: float) -> None:
         """Messages sent while the agent is thinking or speaking are dropped."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_s
         while self.agent_state not in (None, "listening"):
+            if self.closed:
+                raise AssertionError(self._end_reason())  # its last state never changes again
             self._state_changed.clear()
             remaining = deadline - loop.time()
             if remaining <= 0:
@@ -338,10 +328,9 @@ class Call:
 
     async def say(self, text: str, tag: str = "") -> None:
         if self.closed:
-            raise AssertionError(f"the agent left the call before the caller could say: {text!r}")
-        self.last_said_at = self._now()
-        self.events.append({"role": "caller", "text": text, "openedMs": self.ms(self.last_said_at),
-                            "atMs": self.ms(self.last_said_at), "tag": tag})
+            raise AssertionError(f"{self._end_reason()} before the caller could say: {text!r}")
+        at = self.ms(self.now())
+        self.events.append({"role": "caller", "text": text, "openedMs": at, "atMs": at, "tag": tag})
         self._log("CALLER", text)
         await asyncio.wait_for(self.room.local_participant.send_text(text, topic="lk.chat"), 15)
 

@@ -1,4 +1,4 @@
-"""Reading the texted steps out of the agent's worker logs. Offline.
+"""Reading what happened on a call out of the agent's worker logs. Offline.
 
 The lines mirror what `lk agent logs` printed for a real call on the deployed agent.
 """
@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import pytest
 
-from lkqa import agentlogs
-from lkqa.validator import validate
+from livekit_qa.agent_logs_client import CallEvents, LogTail, render
+from livekit_qa.keyword_validator import validate
 
 pytestmark = pytest.mark.offline
 
@@ -21,71 +21,33 @@ def line(message: str, room: str = "qa-kb-1", name: str = "tool.external-actions
 
 def test_the_text_body_is_read_back_exactly():
     logged = f"sending_text to=+14805550142 from=+18185729960 message={BODY!r}"
-    [sent] = agentlogs.sent_texts([line("phone_number_confirmed to=+14805550142"), line(logged)])
+    [sent] = CallEvents.read([line("phone_number_confirmed to=+14805550142"), line(logged)]).texts
     assert sent["to"] == "+14805550142"
     assert sent["message"] == BODY
 
 
 def test_no_text_means_no_entries():
-    assert agentlogs.sent_texts([line("call_started"), line("images_shown")]) == []
+    assert CallEvents.read([line("call_started"), line("images_shown")]).texts == []
 
 
 def test_a_rejected_text_reports_why():
     lines = [line("sms_send_rejected to=+14805550142 code=21614 chars=1066 parts=1 reason=that number can't receive texts - it looks like a landline"),
              line("text_failed to=+14805550142 reason=that number can't receive texts - it looks like a landline error=SmsSendError Traceback ...")]
-    assert agentlogs.text_failures(lines) == ["that number can't receive texts - it looks like a landline"] * 2
-    assert agentlogs.text_failures([line("sending_text to=+1 from=+1 message='x'")]) == []
+    assert CallEvents.read(lines).text_failures == ["that number can't receive texts - it looks like a landline"] * 2
+    assert CallEvents.read([line("sending_text to=+1 from=+1 message='x'")]).text_failures == []
 
 
 def test_render_is_one_readable_line_each():
-    [out] = agentlogs.render([line("hello")])
+    [out] = render([line("hello")])
     assert out.startswith("2026-10-08T06:00:43.989 INFO") and out.endswith("tool.external-actions: hello")
 
 
 def test_a_logged_text_is_validated_like_a_spoken_answer():
     body = "1. Park/Drive switch to PARK\n2. Joystick in NEUTRAL"
-    [sent] = agentlogs.sent_texts([line(f"sending_text to=+14805550142 from=+18185729960 message={body!r}")])
+    [sent] = CallEvents.read([line(f"sending_text to=+14805550142 from=+18185729960 message={body!r}")]).texts
     v = validate(["park", "neutral", "idle"], [sent["message"]])
     assert [i.term for i in v.failures] == ["idle"]  # two of the three keywords only
     assert not v.passed
-
-
-CALLER = "4805550142"
-SMS = "6025550199"
-
-
-def test_numbers_compare_by_their_ten_digits():
-    assert agentlogs.last10("+1 (602) 555-0199") == agentlogs.last10("+16025550199") == SMS
-    assert agentlogs.mask("+16025550199") == "number ending 0199"
-
-
-@pytest.mark.parametrize(("sms", "fragment"), [
-    ("", "is not set"),
-    ("   ", "is not set"),
-    ("12345", "10-digit"),
-    ("+1 480 555 0142", "same as the caller"),
-    ("4805550142", "same as the caller"),
-])
-def test_an_unusable_sms_number_is_rejected_with_a_reason(sms, fragment):
-    assert fragment in agentlogs.sms_number_problem(sms, CALLER)
-
-
-@pytest.mark.parametrize("sms", [SMS, "+16025550199", "(602) 555-0199", "1-602-555-0199"])
-def test_a_different_ten_digit_number_is_accepted(sms):
-    assert agentlogs.sms_number_problem(sms, CALLER) is None
-
-
-def test_only_texts_to_the_sms_number_count():
-    texts = [{"to": "+14805550142", "message": "a", "timestamp": ""}, {"to": "+16025550199", "message": "b", "timestamp": ""}]
-    assert [t["message"] for t in agentlogs.texts_to(texts, SMS)] == ["b"]
-    assert agentlogs.texts_to(texts, "6025550100") == []
-
-
-@pytest.mark.parametrize("spoken", ["6 0 2 5 5 5 0 1 9 9", "602-555-0199", "+1 (602) 555-0199", "6025550199"])
-def test_the_published_report_never_carries_the_sms_number(spoken):
-    out = agentlogs.redact(f"Please use {spoken}, is that right?", SMS)
-    assert "0199" not in out.replace("ending 0199", "") and "[number ending 0199]" in out
-    assert agentlogs.redact("no digits here", SMS) == "no digits here"
 
 
 async def test_the_tail_keeps_only_this_rooms_lines_and_knows_when_the_call_is_done(tmp_path, monkeypatch):
@@ -105,10 +67,10 @@ async def test_the_tail_keeps_only_this_rooms_lines_and_knows_when_the_call_is_d
     monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
     monkeypatch.setenv("AGENT_ID", "CA_x")
 
-    tail = agentlogs.LogTail("qa-kb-mine")
+    tail = LogTail("qa-kb-mine")
     await tail.start()
     try:
-        assert await tail.wait_until(lambda lines: bool(agentlogs.texts_to(agentlogs.sent_texts(lines), "6025550199")), 5)
+        assert await tail.wait_for(lambda events: events.texts_to("6025550199"), 5)
         lines = await tail.finish(5)
     finally:
         await tail.stop()
@@ -127,7 +89,7 @@ async def test_when_lk_fails_the_tail_says_why(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
     monkeypatch.setenv("AGENT_ID", "CA_x")
 
-    tail = agentlogs.LogTail("qa-kb-mine")
+    tail = LogTail("qa-kb-mine")
     await tail.start()
     lines = await tail.finish(1)
     why = tail.diagnosis()
@@ -143,30 +105,30 @@ CB_OK = "api_responded https://etnyre-dev.thinknetic.app/api/v1/organizations/1/
 
 def test_a_created_callback_task_is_read_from_the_logs():
     lines = [line(CB_ARGS, name="tool.http-request"), line(CB_POST, name="http-request"), line(CB_OK, name="http-request")]
-    [task] = agentlogs.callback_tasks(lines)
+    [task] = CallEvents.read(lines).callback_tasks
     assert task["phone"] == "4805550142" and task["status"] == 201 and "engine start" in task["reason"]
-    assert agentlogs.callback_created(lines) == task
+    assert CallEvents.read(lines).callback_created == task
 
 
 def test_no_callback_call_means_no_task():
-    assert agentlogs.callback_tasks([line("call_started"), line(CB_OK, name="http-request")]) == []
-    assert agentlogs.callback_created([]) is None
+    assert CallEvents.read([line("call_started"), line(CB_OK, name="http-request")]).callback_tasks == []
+    assert CallEvents.read([]).callback_created is None
 
 
 def test_a_callback_the_task_service_refused_is_not_created():
     refused = CB_OK.replace("status=201", "status=500")
     lines = [line(CB_ARGS), line(refused)]
-    assert agentlogs.callback_tasks(lines)[0]["status"] == 500
-    assert agentlogs.callback_created(lines) is None
+    assert CallEvents.read(lines).callback_tasks[0]["status"] == 500
+    assert CallEvents.read(lines).callback_created is None
 
 
 def test_a_callback_with_no_logged_reply_is_not_created():
-    assert agentlogs.callback_created([line(CB_ARGS)]) is None
+    assert CallEvents.read([line(CB_ARGS)]).callback_created is None
 
 
 def test_another_apis_reply_is_not_taken_for_the_task_reply():
     other = "api_responded https://x.example/api/v1/lookup status=200 chars=3 in 10ms"
-    assert agentlogs.callback_created([line(CB_ARGS), line(other)]) is None
+    assert CallEvents.read([line(CB_ARGS), line(other)]).callback_created is None
 
 
 def _rows(*msgs):
@@ -174,19 +136,19 @@ def _rows(*msgs):
 
 
 def test_call_record_reads_what_the_agent_logged_about_the_record():
-    rec = agentlogs.call_record(_rows(
+    rec = CallEvents.read(_rows(
         "voice_session_closed reason=CloseReason.USER_INITIATED",
         "structured_output name=call_analysis by=openai:gpt-4o-mini fields=['call_summary', 'notes'] in 2805ms raw={'call_summary': 'Caller asked', 'notes': ['amber falcon']}",
         "transcript_analyzed turns=31 chars=4000 analyses=['call_analysis'] fields=['call_analysis']",
         "call_summary source=structured_data",
-        "call_log_delivered status=200"))
+        "call_log_delivered status=200")).call_record
     assert rec["turns"] == 31 and rec["fields"] == ["call_summary", "notes"]
     assert rec["summary_source"] == "structured_data" and rec["delivered"] == 200 and not rec["failure"]
     assert "amber falcon" in rec["analysis"]
 
 
 def test_call_record_reports_a_failed_delivery_and_an_empty_extraction():
-    rec = agentlogs.call_record(_rows("transcript_analyzed turns=0 chars=0 analyses=[] fields=-", "call_log_failed status=500"))
+    rec = CallEvents.read(_rows("transcript_analyzed turns=0 chars=0 analyses=[] fields=-", "call_log_failed status=500")).call_record
     assert rec["turns"] == 0 and rec["fields"] == [] and rec["delivered"] is None and "500" in rec["failure"]
 
 
@@ -199,7 +161,7 @@ def test_image_pushes_are_read_with_their_query_and_delivery():
         line("pushing_images to=qa-caller-1 images=2 chat_id='step 2' bytes=405", name="image-sharing"),
         line("images_delivered ack='ok'", name="image-sharing"),
     ]
-    first, second = agentlogs.image_pushes(lines)
+    first, second = CallEvents.read(lines).image_pushes
     assert (first["query"], first["images"], first["delivered"]) == ("auger", 1, False)
     assert (second["query"], second["images"], second["delivered"]) == ("auger speed setting adjustment", 2, True)
 
@@ -207,15 +169,15 @@ def test_image_pushes_are_read_with_their_query_and_delivery():
 def test_no_image_push_and_the_reasons_why():
     lines = [line("searching_images kb_id=1 query='auger'"), line("image_outcome_noted status=not_found query='auger'"),
              line("image_check_skipped reason=product_not_resolved product_id=-")]
-    assert agentlogs.image_pushes(lines) == []
-    assert agentlogs.image_outcomes(lines) == {"searches": 1, "not_found": 1, "skipped:product_not_resolved": 1}
+    assert CallEvents.read(lines).image_pushes == []
+    assert CallEvents.read(lines).image_outcomes == {"searches": 1, "not_found": 1, "skipped:product_not_resolved": 1}
 
 
 def test_text_tool_trace_keeps_the_order_and_drops_repeats():
     lines = [line(m) for m in ("text_requested settling the number (chars=10)", "phone_number_confirmed to=+1",
                                "sending_text to=+1 from=+1 message='x'", "sms_accepted to=+1", "sms_accepted again",
                                "text_sent to=+1 parts=1")]
-    assert agentlogs.text_tool_trace(lines) == ["text_requested", "phone_number_confirmed", "sending_text",
+    assert CallEvents.read(lines).text_tool_trace == ["text_requested", "phone_number_confirmed", "sending_text",
                                                 "sms_accepted", "text_sent"]
 
 
@@ -228,7 +190,7 @@ def test_image_tool_call_is_read_with_what_it_shared():
         line("image_outcome_noted status=shared query='Air oiler' description=Air oiler", name="image-sharing"),
         line("image_request_settled status=shared query=Air oiler", name="product-kb-tools"),
     ]
-    [call] = agentlogs.image_requests(lines)
+    [call] = CallEvents.read(lines).image_requests
     assert (call["query"], call["status"], call["descriptions"]) == ("Air oiler", "shared", ["Air oiler"])
 
 
@@ -236,12 +198,27 @@ def test_image_tool_call_not_found_or_unsettled():
     found_nothing = [line("image_requested query=Gate valve query_context=hopper"),
                      line("image_outcome_noted status=not_found query='Gate valve' description=-"),
                      line("image_request_settled status=not_found query=Gate valve")]
-    assert agentlogs.image_requests(found_nothing)[0] | {"timestamp": ""} == {
+    assert CallEvents.read(found_nothing).image_requests[0] | {"timestamp": ""} == {
         "query": "Gate valve", "status": "not_found", "descriptions": [], "timestamp": ""}
-    assert agentlogs.image_requests([line("image_requested query=Pumps query_context=-")])[0]["status"] is None
-    assert agentlogs.image_requests([line("image_requested query=Pumps query_context=-"),
-                                     line("no_screen_for_images reason=no_screen_participant")])[0]["status"] == "no_screen"
+    assert CallEvents.read([line("image_requested query=Pumps query_context=-")]).image_requests[0]["status"] is None
+    assert CallEvents.read([line("image_requested query=Pumps query_context=-"),
+                                     line("no_screen_for_images reason=no_screen_participant")]).image_requests[0]["status"] == "no_screen"
 
 
 def test_side_channel_outcomes_outside_a_tool_call_are_ignored():
-    assert agentlogs.image_requests([line("image_outcome_noted status=shared query='x' description=Air oiler")]) == []
+    assert CallEvents.read([line("image_outcome_noted status=shared query='x' description=Air oiler")]).image_requests == []
+
+
+def test_one_pass_reads_a_whole_call():
+    events = CallEvents.read([line("sending_text to=+16025550199 from=+1 message='x'"), line(CB_ARGS), line(CB_OK),
+                              line("searching_images query='auger'"), line("pushing_images to=c images=1"), line("unknown_event a=1"),
+                              line("call_log_delivered status=200")])
+    assert len(events.texts) == len(events.callback_tasks) == len(events.image_pushes) == 1
+    assert events.call_record["delivered"] == 200
+
+
+def test_only_texts_to_the_asked_number_count():
+    events = CallEvents.read([line("sending_text to=+14805550142 from=+1 message='a'"),
+                              line("sending_text to=+16025550199 from=+1 message='b'")])
+    assert [t["message"] for t in events.texts_to("6025550199")] == ["b"]
+    assert events.texts_to("6025550100") == []

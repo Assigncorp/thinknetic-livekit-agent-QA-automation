@@ -3,10 +3,10 @@
 This is the standard smoke test for the deployed Etnyre ChipSpreader support agent. It runs against one environment at a time: nonprod by default, or prod (see [Environments](#environments)). Every run executes two stages in order:
 
 1. **Unit checks** (offline):
-   - [kb/smoke.yaml](kb/smoke.yaml), the call's fixed inputs, is valid
+   - [test_data/smoke.yaml](test_data/smoke.yaml), the call's fixed inputs, is valid
    - the keyword check
    - reading the agent's logs
-2. **LiveKit KB-steps call** ([test_kb_call.py](tests/sdk/tests/test_kb_call.py)). One live call to the deployed agent over the LiveKit SDK asks one fixed question, the same on every run. The answer passes when it contains every expected keyword. The caller then asks for the same steps to be texted to a different number (`SMS_TEST_PHONE`), and the text the agent sent is read from the agent's own logs and checked for the same keywords.
+2. **LiveKit KB-steps call** ([test_kb_call.py](tests/live/test_kb_call.py)). One live call to the deployed agent over the LiveKit SDK asks one fixed question, the same on every run. The answer passes when it contains every expected keyword. The caller then asks for the same steps to be texted to a different number (`SMS_TEST_PHONE`), and the text the agent sent is read from the agent's own logs and checked for the same keywords.
 
 A failure in stage 1 stops the run before the live call. The HTML report is built every time, pass or fail.
 
@@ -43,7 +43,7 @@ open report/index.html
 | `make kb` | Live call only. |
 | `make report` | Builds `report/index.html` from whatever has run. |
 | `KB_SEED=123456789 make kb` | Repeats a run's exact model (and so serial). The seed is printed and shown in the report. |
-| `KB_MODEL=FHRC28 make kb` | Pins the model, and so its serial. Any of the four models works here, but each has its own image store, and the image in [kb/smoke.yaml](kb/smoke.yaml) is confirmed only in FHRC28's and FHRC36's, so a VHRS model's image check can fail. |
+| `KB_MODEL=FHRC28 make kb` | Pins the model, and so its serial. Any of the four models works here, but each has its own image store, and the image in [test_data/smoke.yaml](test_data/smoke.yaml) is confirmed only in FHRC28's and FHRC36's, so a VHRS model's image check can fail. |
 
 The live test skips if the LiveKit credentials are missing, and fails with a clear message if another setting is missing or `SMS_TEST_PHONE` is the caller's own number.
 
@@ -70,17 +70,17 @@ A prod run only ever reads `PROD_` settings, so a blank `PROD_LIVEKIT_URL` stays
 
 ## The live call
 
-Each run picks one of the two fixed-hopper models, FHRC28 or FHRC36, at random, and starts the call with that model's serial from [kb/smoke.yaml](kb/smoke.yaml). Whichever model it is, the caller asks the same question from that file, and the answer is checked for that file's keywords. The caller then asks to see the one image named in that file, the same on every call. Every call follows the same seventeen steps, and each one is a timed checkpoint in the report:
+Each run picks one of the two fixed-hopper models, FHRC28 or FHRC36, at random, and starts the call with that model's serial from [test_data/smoke.yaml](test_data/smoke.yaml). Whichever model it is, the caller asks the same question from that file, and the answer is checked for that file's keywords. The caller then asks to see the one image named in that file, the same on every call. Every call follows the same seventeen steps, and each one is a timed checkpoint in the report:
 
 | # | Checkpoint | What happens |
 |---|---|---|
 | 1 | `call_started` | The test joins a fresh room and the agent is dispatched into it. The agent must join within 15 s. |
 | 2 | `greeted` | The agent greets the caller. Serial look-up, read-back and the agent's "last time…" recap are all handled. |
-| 3 | `question_asked` | The test caller asks the question from `kb/smoke.yaml`. |
+| 3 | `question_asked` | The test caller asks the question from `test_data/smoke.yaml`. |
 | 4 | `answer_received` | The agent answers. It gives one step per turn, so the caller declines the offer to text the steps, declines the offer to put them on screen, asks for the complete procedure including cautions, and says "done, what's next?" after each step. Collecting stops when every keyword has been said, or at the turn limit. "Let me check" holding turns are ignored. |
 | 5 | `answer_valid` | The combined answer must contain every keyword (rules below). |
 | 6 | `image_triggered` | While the agent explains the steps, two things must happen, or the check fails (it is never skipped): its image tool searches its image store and pushes a picture to the caller's screen (`pushing_images` in its logs), and the test caller's screen receives it (the agent's `display_images` call). If the store has no picture for the topic, that is a failure, with the searches from the logs as the reason. |
-| 7 | `image_requested` | The caller asks for the image in kb/smoke.yaml by its description, e.g. *Can you share a picture of the "Operator control panel or console"?*, and says yes if the agent asks to confirm. Two things must happen, or the check fails: **the image tool call** - within 40 s the `share_images` tool runs (`image_requested query=…`) and settles as shared (`image_request_settled status=shared`, or `discarded` when that picture was just shared), with the requested image as the one it shared (`image_outcome_noted … description=…`, matched on the description); and **the image received** - the test caller's screen gets that image (matched on its description). Another image, `not_found`, `failed`, no tool call, or no image on the screen fails, with the reason. |
+| 7 | `image_requested` | The caller asks for the image in test_data/smoke.yaml by its description, e.g. *Can you share a picture of the "Operator control panel or console"?*, and says yes if the agent asks to confirm. Two things must happen, or the check fails: **the image tool call** - within 40 s the `share_images` tool runs (`image_requested query=…`) and settles as shared (`image_request_settled status=shared`, or `discarded` when that picture was just shared), with the requested image as the one it shared (`image_outcome_noted … description=…`, matched on the description); and **the image received** - the test caller's screen gets that image (matched on its description). Another image, `not_found`, `failed`, no tool call, or no image on the screen fails, with the reason. |
 | 8 | `text_asked` | The caller asks for the same steps by text. The agent offers the caller's own number; the caller refuses it, gives `SMS_TEST_PHONE` (a different number) and confirms the read-back. The agent must answer the request. |
 | 9 | `text_triggered` | Checked from the agent's own logs (`lk agent logs`, followed for the whole call) **before the call moves on to thanks and the rating**. They must show the agent sent a text (`sending_text to=… message='…'`) to the `SMS_TEST_PHONE` number, not to the caller's. A refused delivery (for example a landline) never fails this. |
 | 10 | `callback_asked` | The caller asks for a call back. The caller gives their own number (not the text number) as the callback number, and confirms it if asked. The agent must answer the request. |
@@ -96,15 +96,15 @@ Each run picks one of the two fixed-hopper models, FHRC28 or FHRC36, at random, 
 
 A failed call is retried once in a fresh room. The report shows that a retry happened and includes both transcripts.
 
-**How the answer is checked.** The check is deterministic keyword matching, with no LLM judge ([validator.py](tests/sdk/lkqa/validator.py)).
-- **What passes.** The answer passes when every keyword in `kb/smoke.yaml` (or one of its listed synonyms) is said somewhere in it. Order and the wording around the keywords don't matter, and nothing else is judged. A keyword matches whole words only, so "park" is not found in "parking".
+**How the answer is checked.** The check is deterministic keyword matching, with no LLM judge ([keyword_validator.py](src/livekit_qa/keyword_validator.py)).
+- **What passes.** The answer passes when every keyword in `test_data/smoke.yaml` (or one of its listed synonyms) is said somewhere in it. Order and the wording around the keywords don't matter, and nothing else is judged. A keyword matches whole words only, so "park" is not found in "parking".
 - **Normalisation.** Both sides are normalised first: case, punctuation, curly quotes, spoken numbers ("forty to sixty" = "40–60"), units ("P S I" = PSI, "feet per minute" = FPM) and plurals.
 - **What fails.** Any keyword that is never said. The report names each one.
 - **The text.** The texted steps are checked for the same keywords, the same way.
 
 ## The question, keywords and serials
 
-[kb/smoke.yaml](kb/smoke.yaml) holds everything the call needs. Edit it to change any of these; no code change is needed:
+[test_data/smoke.yaml](test_data/smoke.yaml) holds everything the call needs. Edit it to change any of these; no code change is needed:
 
 ```yaml
 serials:            # one per classification; the serial starts the call
@@ -209,23 +209,26 @@ CI reads each setting from the repository secret, or else the repository variabl
 |---|---|---|---|
 | LiveKit project | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | `PROD_LIVEKIT_URL`, `PROD_LIVEKIT_API_KEY`, `PROD_LIVEKIT_API_SECRET` | secrets |
 | Number that receives the test text | `SMS_TEST_PHONE` | `PROD_SMS_TEST_PHONE` | secret |
-| Agent and product | built in ([env.py](tests/sdk/lkqa/env.py) `NONPROD_DEFAULTS`); a variable `AGENT_NAME`, `PRODUCT_NAME`, `PRODUCT_BRAND`, `ORGANIZATION_ID`, `ORG_SLUG`, `KNOWLEDGE_BASE_ID`, `ASSISTANT` or `AGENT_ID` overrides one | `PROD_AGENT_NAME`, `PROD_PRODUCT_NAME`, … all required; optionally `PROD_AGENT_ID` | variables |
+| Agent and product | built in ([settings.py](src/livekit_qa/settings.py) `NONPROD_DEFAULTS`); a variable `AGENT_NAME`, `PRODUCT_NAME`, `PRODUCT_BRAND`, `ORGANIZATION_ID`, `ORG_SLUG`, `KNOWLEDGE_BASE_ID`, `ASSISTANT` or `AGENT_ID` overrides one | `PROD_AGENT_NAME`, `PROD_PRODUCT_NAME`, … all required; optionally `PROD_AGENT_ID` | variables |
 
 So nonprod needs only its four secrets, which the repository already has. Keep the agent and product settings as variables, not secrets: they are not secret, and GitHub hides every occurrence of a secret's value in the logs (as a secret, `ORG_SLUG` = `e` would hide every letter "e").
 
 ## Layout
 
 ```
-kb/smoke.yaml                       the four serials, the question, its keywords and the image
-tests/sdk/lkqa/env.py               QA_ENV, and each setting's name and source (.env, or CI's secrets)
-tests/sdk/lkqa/smoke.py             loads kb/smoke.yaml; picks the model and so the serial (seeded)
-tests/sdk/lkqa/kbcall.py            the seventeen-checkpoint live call
-tests/sdk/lkqa/validator.py         deterministic keyword check
-tests/sdk/lkqa/expect.py            LiveKit-style expect() assertions over the recorded call
-tests/sdk/lkqa/call.py              LiveKit room, agent dispatch token, turn reading
-tests/sdk/lkqa/agentlogs.py         the agent's own logs (lk agent logs): text, callback task, images, call log
-tests/sdk/tests/                    test_kb_call.py (live), test_smoke / test_validator /
-                                    test_images / test_agentlogs / test_env (offline)
-tools/build_report.py               report/index.html
-tools/check_env.py                  make check-env
+pyproject.toml, uv.lock               the Python project and its pinned dependencies
+src/livekit_qa/
+  settings.py                         QA_ENV, each setting's name and source, every path; make check-env
+  smoke_inputs.py                     loads test_data/smoke.yaml; picks the model and so the serial (seeded)
+  call_flow.py                        the seventeen-checkpoint live call
+  dialogue.py                         what the agent and the caller say, and which reply goes with which turn
+  livekit_client.py                   LiveKit room, agent dispatch token, turn reading
+  agent_logs_client.py                the agent's own logs (lk agent logs): texts, callback task, images, call log
+  keyword_validator.py                deterministic keyword check
+  html_report.py                      report/index.html and report-internal/index.html; make report
+  helpers.py                          shared helpers: phone numbers, waiting, text and time
+test_data/smoke.yaml                  the four serials, the question, its keywords and the image
+tests/conftest.py                     loads the settings; the product and caller fixtures
+tests/unit/                           offline tests, one file per module (make unit)
+tests/live/test_kb_call.py            the live call (make kb)
 ```

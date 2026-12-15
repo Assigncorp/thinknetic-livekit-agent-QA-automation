@@ -9,7 +9,7 @@
 # ...); PROD's start with PROD_ (PROD_LIVEKIT_URL, PROD_AGENT_NAME, ...). They are the same names
 # as in a laptop's .env. Each setting can be a secret or a variable; the LiveKit keys and the SMS
 # number belong in secrets. NONPROD needs only its four secrets (LIVEKIT_URL, LIVEKIT_API_KEY,
-# LIVEKIT_API_SECRET, SMS_TEST_PHONE): its agent and product are built in (tests/sdk/lkqa/env.py)
+# LIVEKIT_API_SECRET, SMS_TEST_PHONE): its agent and product are built in (src/livekit_qa/settings.py)
 # unless a variable overrides them. Changing a value is changing its secret or variable - no
 # commit. Secrets are never printed.
 # GitHub Pages must be enabled with Source = "GitHub Actions" (Settings > Pages).
@@ -65,7 +65,7 @@ on:
         description: "KB_SEED - reproduce a run's model (blank = random)"
         required: false
       kb_model:
-        description: "KB_MODEL - pin the model, and so its serial from kb/smoke.yaml: VHRS28, FHRC28, VHRS36 or FHRC36 (blank = FHRC28 or FHRC36 at random)"
+        description: "KB_MODEL - pin the model, and so its serial from test_data/smoke.yaml: VHRS28, FHRC28, VHRS36 or FHRC36 (blank = FHRC28 or FHRC36 at random)"
         required: false
 
 # One run at a time per environment: the live call uses that environment's shared agent.
@@ -89,8 +89,8 @@ jobs:
       publish: ${{ steps.plan.outputs.publish }}
       environment: ${{ inputs.environment || 'NONPROD' }}
     env:
-      # The environment the run uses (tests/sdk/lkqa/env.py), and the prefix of its secret and
-      # variable names: none for NONPROD, PROD_ for PROD (env.setting_name).
+      # The environment the run uses (src/livekit_qa/settings.py), and the prefix of its secret and
+      # variable names: none for NONPROD, PROD_ for PROD (settings.setting_name).
       QA_ENV: ${{ inputs.environment || 'NONPROD' }}
       QA_PREFIX: ${{ inputs.environment == 'PROD' && 'PROD_' || '' }}
       KB_SEED: ${{ inputs.kb_seed }}
@@ -103,8 +103,10 @@ jobs:
       # Which stages this suite runs. Push and schedule have no inputs, so they get smoke.
       - name: Plan the suite
         id: plan
+        env:
+          SUITE: ${{ inputs.suite || 'smoke' }}  # through env, so the input is never part of the script
         run: |
-          suite="${{ inputs.suite || 'smoke' }}"
+          suite="$SUITE"
           case "$suite" in
             smoke) unit=true;  kb=true ;;
             unit)  unit=true;  kb=false ;;
@@ -175,14 +177,23 @@ jobs:
       - name: Install the LiveKit CLI
         id: lkcli
         if: steps.plan.outputs.kb == 'true'
+        env:
+          # One fixed release, checked against its SHA-256. To upgrade, change both: the checksum is
+          # in checksums.txt on https://github.com/livekit/livekit-cli/releases.
+          LK_VERSION: "2.18.8"
+          LK_SHA256: 3e0977d0385d2f220d7f455105ac52f8035f79e70aecdf70b6dc054179905c7c
         run: |
-          curl -sSL https://get.livekit.io/cli | bash
+          archive="$RUNNER_TEMP/lk.tar.gz"
+          curl -fsSL --retry 5 --retry-delay 2 -o "$archive" \
+            "https://github.com/livekit/livekit-cli/releases/download/v${LK_VERSION}/lk_${LK_VERSION}_linux_amd64.tar.gz"
+          echo "$LK_SHA256  $archive" | sha256sum --check
+          sudo tar -xzf "$archive" -C /usr/local/bin lk
           lk --version
 
       # Each stage fails red on its own, and the job with it. `!cancelled()` lets the report
       # steps after them still run, so every result is reported. The unit checks are offline:
       # they run even when a setting is missing, so the verdict never blames them for it.
-      - name: Unit checks (kb/smoke.yaml, keyword check, log parsing)
+      - name: Unit checks (test_data/smoke.yaml, keyword check, log parsing)
         id: unit
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.plan.outputs.unit == 'true' }}
         run: make unit

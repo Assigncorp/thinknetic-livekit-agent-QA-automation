@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import pytest
 
-from lkqa import smoke
-from lkqa.validator import Keyword, normalize, validate
+from livekit_qa import smoke_inputs
+from livekit_qa.keyword_validator import Keyword, normalize, validate
 
 pytestmark = pytest.mark.offline
 
 STARTUP = ["park", "neutral", "idle"]
 
 # Each model's first start-up steps, worded the way its manual puts them. Whichever serial a call
-# uses, an answer like these must pass on the keywords in kb/smoke.yaml.
+# uses, an answer like these must pass on the keywords in test_data/smoke.yaml.
 MANUALS = {
     "VHRS28": ["Verify Park/Drive switch (item 2 on panel) is in the **PARK** position.",
                "Verify the Speed/Direction joystick (item 9) is in the **neutral** position.",
@@ -31,7 +31,7 @@ MANUALS = {
 
 @pytest.mark.parametrize("model", MANUALS)
 def test_each_models_wording_passes_the_committed_keywords(model):
-    v = validate(smoke.load().keywords, MANUALS[model])
+    v = validate(smoke_inputs.load().keywords, MANUALS[model])
     assert v.passed, v.explain()
 
 

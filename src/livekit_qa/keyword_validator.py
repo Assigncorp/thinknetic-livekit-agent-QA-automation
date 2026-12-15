@@ -1,7 +1,7 @@
 """
 The answer check: keyword matching. No LLM, no network.
 
-An answer passes when every keyword of kb/smoke.yaml is said somewhere in it - the keyword
+An answer passes when every keyword of test_data/smoke.yaml is said somewhere in it - the keyword
 itself or one of its synonyms, as whole words - in any order and with any wording around it.
 Nothing else is judged: not the order, not the sentences, not what else the agent said.
 
@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
 
+from .helpers import straight_quotes
+
 # ---------------------------------------------------------------------------
 # Normalisation
 # ---------------------------------------------------------------------------
@@ -33,7 +35,8 @@ _TENS_WORDS = {
     "seventy": 70, "eighty": 80, "ninety": 90,
 }
 _SCALE_WORDS = {"hundred": 100, "thousand": 1000}
-_NUMBER_WORDS = set(_UNITS_WORDS) | set(_TENS_WORDS) | set(_SCALE_WORDS)
+_WORD_VALUES = _UNITS_WORDS | _TENS_WORDS
+_NUMBER_WORDS = frozenset(_WORD_VALUES | _SCALE_WORDS)
 
 # Spoken fractions, as clearances are said aloud.
 _FRACTIONS = [(re.compile(p), repl) for p, repl in (
@@ -86,10 +89,8 @@ _NOT_TOKEN = re.compile(r"[^a-z0-9/%.²]+")
 def _words_to_number(words: list[str]) -> int | None:
     total, current, seen = 0, 0, False
     for w in words:
-        if w in _UNITS_WORDS:
-            current += _UNITS_WORDS[w]
-        elif w in _TENS_WORDS:
-            current += _TENS_WORDS[w]
+        if w in _WORD_VALUES:
+            current += _WORD_VALUES[w]
         elif w == "hundred":
             current = (current or 1) * 100
         elif w == "thousand":
@@ -123,7 +124,7 @@ def _spoken_numbers_to_digits(text: str) -> str:
         run.clear()
 
     for tok in tokens:
-        if tok in ("", None):
+        if not tok:
             continue
         low = tok.lower()
         if low in _NUMBER_WORDS or (low == "and" and run):
@@ -160,13 +161,12 @@ def _singular(token: str) -> str:
     return token
 
 
-# Pure, and validate() asks for the same keyword terms and synonyms over and over (every window
-# of every step, every turn of a live call), so each distinct text is worked out once.
+# Pure, and validate() asks for the same keywords and answer turns again after every turn of a
+# live call, so each distinct text is worked out once.
 @lru_cache(maxsize=4096)
 def normalize(text: str) -> str:
     """One canonical form for both KB keywords and agent text."""
-    t = text.replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')
-    t = _MARKDOWN.sub("", t)  # markdown emphasis
+    t = _MARKDOWN.sub("", straight_quotes(text))  # markdown emphasis
     t = t.lower()
     for pattern, repl in _FRACTIONS:
         t = pattern.sub(repl, t)
@@ -194,7 +194,6 @@ def contains_phrase(haystack_norm: str, phrase_norm: str) -> bool:
     return bool(phrase_norm) and f" {phrase_norm} " in f" {haystack_norm} "
 
 
-
 # ---------------------------------------------------------------------------
 # Keywords
 # ---------------------------------------------------------------------------
@@ -207,7 +206,7 @@ class Keyword:
 
     @classmethod
     def parse(cls, raw: Any) -> Keyword:
-        """A keyword from kb/smoke.yaml: a plain word or phrase, or {term, synonyms}."""
+        """A keyword from test_data/smoke.yaml: a plain word or phrase, or {term, synonyms}."""
         if isinstance(raw, Keyword):
             return raw
         term, synonyms = (raw.get("term"), raw.get("synonyms") or []) if isinstance(raw, dict) else (raw, [])
