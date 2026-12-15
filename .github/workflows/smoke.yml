@@ -210,8 +210,25 @@ jobs:
         if: always()
         run: make report
 
+      # The report page on its own, not zipped, so the QA summary's link opens it in the browser.
+      # An unzipped upload takes one file and is named after it, so the page gets this run's name.
+      - name: Name the report page for this run
+        if: always() && steps.plan.outputs.kb == 'true'
+        run: |
+          if [ -f report/index.html ]; then
+            cp report/index.html "$RUNNER_TEMP/$QA_ENV-${{ steps.plan.outputs.suite }}-report-${{ github.run_number }}.html"
+          fi
+
+      - name: Upload the report page for the QA summary link
+        id: report_page
+        if: always() && steps.plan.outputs.kb == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/${{ env.QA_ENV }}-${{ steps.plan.outputs.suite }}-report-${{ github.run_number }}.html
+          archive: false
+          if-no-files-found: warn
+
       - name: Keep this run's report as an artifact
-        id: report_artifact
         if: always() && steps.plan.outputs.kb == 'true'
         uses: actions/upload-artifact@v4
         with:
@@ -240,7 +257,7 @@ jobs:
       - name: Verdict
         if: always()
         env:
-          REPORT_URL: ${{ steps.report_artifact.outputs.artifact-url }}
+          REPORT_URL: ${{ steps.report_page.outputs.artifact-url }}
           UNIT_URL: ${{ steps.unit_artifact.outputs.artifact-url }}
         run: |
           echo "suite=${{ steps.plan.outputs.suite }} unit=${{ steps.unit.outcome }} kb=${{ steps.kb.outcome }}"
@@ -252,14 +269,10 @@ jobs:
             echo "| Unit checks | ${{ steps.unit.outcome || 'not in suite' }} |"
             echo "| LiveKit KB-steps call | ${{ steps.kb.outcome || 'not in suite' }} |"
             echo ""
-            # The artifact links are this run's own files (a zip; needs a GitHub sign-in). A
-            # publishing run also links Pages, which its publish job updates after this one.
-            if [ "${{ steps.plan.outputs.publish }}" = true ]; then
-              echo "**[Open the report](https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/)** (shows this run once the **publish** job finishes, until a later run replaces it)"
-              echo ""
-            fi
+            # This run's own report, whatever the branch (needs a GitHub sign-in). A publishing
+            # run's Pages link is in the publish job's summary.
             if [ -n "$REPORT_URL" ]; then
-              echo "**[Download this run's report]($REPORT_URL)** (zip: open \`index.html\`)"
+              echo "### [Open the report]($REPORT_URL)"
               echo ""
             fi
             if [ -n "$UNIT_URL" ]; then

@@ -192,8 +192,9 @@ A manual run can also set the seed or the model. GitHub only runs scheduled work
 - It starts from a clean slate: no restored caches and old reports removed.
 - Every stage in the chosen suite must pass. Stages outside it show as "not in suite".
 - Every run that makes a live call (`smoke`, `live`) builds the report, pass or fail:
-  - **GitHub Pages** holds the latest call run on `develop` or `develop-phase1_basic`, from whichever environment and branch ran last; the report names the environment. The link is in the run's QA summary. Runs on a PR or another branch, and `unit` runs, never replace it. The publishing branches are listed in the workflow's "Plan the suite" step.
-  - **The `<environment>-<suite>-report-<n>` artifact** keeps every run. Every call run's QA summary, a PR's included, has its download link (a zip: open `index.html`).
+  - **GitHub Pages** holds the latest call run on `develop` or `develop-phase1_basic`, from whichever environment and branch ran last; the report names the environment. The link is in the publish job's summary. Runs on a PR or another branch, and `unit` runs, never replace it. The publishing branches are listed in the workflow's "Plan the suite" step.
+  - **The `<environment>-<suite>-report-<n>` artifact** keeps every run.
+  - **The QA summary** of every call run, a PR's included, has an **Open the report** link that opens that run's report in the browser (GitHub sign-in needed).
 - The unit checks are not in that report. They go to `report-internal/index.html`, kept as the separate `<environment>-internal-unit-checks-<n>` artifact and never published to Pages.
 - One-time setup:
   - The settings, as repository secrets and variables: see [Settings in CI](#settings-in-ci).
