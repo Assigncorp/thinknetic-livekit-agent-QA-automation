@@ -211,6 +211,7 @@ jobs:
         run: make report
 
       - name: Keep this run's report as an artifact
+        id: report_artifact
         if: always() && steps.plan.outputs.kb == 'true'
         uses: actions/upload-artifact@v4
         with:
@@ -219,6 +220,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Keep the internal unit-check report (not published)
+        id: unit_artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -237,6 +239,9 @@ jobs:
       # A stage outside the suite is skipped and not counted; every stage in it must pass.
       - name: Verdict
         if: always()
+        env:
+          REPORT_URL: ${{ steps.report_artifact.outputs.artifact-url }}
+          UNIT_URL: ${{ steps.unit_artifact.outputs.artifact-url }}
         run: |
           echo "suite=${{ steps.plan.outputs.suite }} unit=${{ steps.unit.outcome }} kb=${{ steps.kb.outcome }}"
           {
@@ -247,10 +252,18 @@ jobs:
             echo "| Unit checks | ${{ steps.unit.outcome || 'not in suite' }} |"
             echo "| LiveKit KB-steps call | ${{ steps.kb.outcome || 'not in suite' }} |"
             echo ""
-            if [ "${{ steps.plan.outputs.kb }}" = true ]; then
-              echo "Report: download the \`$QA_ENV-${{ steps.plan.outputs.suite }}-report-${{ github.run_number }}\` artifact. A run on develop or develop-phase1_basic also publishes it: the link is in the **publish** job below."
-            else
-              echo "Results: download the \`$QA_ENV-internal-unit-checks-${{ github.run_number }}\` artifact."
+            # The artifact links are this run's own files (a zip; needs a GitHub sign-in). A
+            # publishing run also links Pages, which its publish job updates after this one.
+            if [ "${{ steps.plan.outputs.publish }}" = true ]; then
+              echo "**[Open the report](https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/)** (shows this run once the **publish** job finishes, until a later run replaces it)"
+              echo ""
+            fi
+            if [ -n "$REPORT_URL" ]; then
+              echo "**[Download this run's report]($REPORT_URL)** (zip: open \`index.html\`)"
+              echo ""
+            fi
+            if [ -n "$UNIT_URL" ]; then
+              echo "[Download the internal unit-check report]($UNIT_URL) (zip)"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
           # Every planned stage must pass; each failed one is named as an error annotation on the run.
