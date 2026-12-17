@@ -1,5 +1,5 @@
-# The live call's fixed inputs: the one question every call asks, the keywords its answer must
-# contain, and the one image every call asks to see. This is the file to edit; no code change is
+# The live call's fixed inputs: the one question every call asks, its ordered expected answer steps,
+# keywords used only to stop collecting the answer, and the one image every call asks to see. This is the file to edit; no code change is
 # needed. The serials and the agent's settings are in assistants.json, next to this file.
 # Every assistant in that list is asked this same question.
 # Every run checks this file before the call and fails, naming each problem, if it is malformed.
@@ -10,9 +10,14 @@
 # four models' manuals: Park/Drive switch in PARK, joystick in neutral, Throttle Run/Idle in IDLE.
 question: I've finished my walk-around checks. Can you take me through starting the engine from the operator control panel, in the right order?
 
-# The answer passes when every keyword below is said somewhere in it, in any order and with any
-# wording around it. Case, punctuation and plurals are ignored, and a keyword matches whole words
-# only ("park" is not found in "parking"). The texted steps are checked against the same keywords.
+# The LLM judge evaluates that these expected steps are conveyed accurately and in order.
+expected_steps:
+  - Put the Park/Drive switch in PARK.
+  - Put the joystick in neutral.
+  - Set the Throttle Run/Idle switch to IDLE.
+
+# These keywords are only a stopping heuristic while collecting the spoken answer; they do not
+# determine the pass/fail verdict. The texted steps and spoken answer are judged against expected_steps.
 #
 # A keyword can list synonyms; any one of them counts:
 #   - term: neutral

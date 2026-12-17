@@ -1,8 +1,8 @@
 """
 One call to the deployed agent, driven over the LiveKit SDK.
 
-We mint our own token with the project's API key and put the agent dispatch in
-its room config, so the agent joins the moment we do. On the wire:
+We get the token the way the product page does, from its backend's session endpoint. The token
+dispatches the agent, so the agent joins the moment we do. On the wire:
 
   * the agent is a kind=AGENT participant;
   * each agent turn is one text stream on `lk.transcription`;
@@ -14,56 +14,53 @@ its room config, so the agent joins the moment we do. On the wire:
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import ssl
-import uuid
-from datetime import datetime, timedelta, timezone
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
 from typing import Any
 
 AGENT_KIND = 4
+SESSION_TIMEOUT_S = 20  # for the page's backend to answer
 RECONNECTING = 2  # rtc.ConnectionState.CONN_RECONNECTING
 DROP_WINDOW_S = 15  # the agent leaving this soon after our connection dropped is put down to the drop
 
 
-def agent_token(product: dict[str, str], caller: dict[str, str], room: str | None = None) -> tuple[str, str]:
-    """A caller token that dispatches the agent into a fresh room, carrying the
-    same metadata the product backend's own session endpoint puts there."""
-    from livekit import api
+class SessionError(RuntimeError):
+    """The product page's backend did not give a session, so there is no call to join."""
 
-    room = room or f"qa-kb-{uuid.uuid4().hex[:8]}"
-    metadata = json.dumps(
-        {
-            **product,
-            "product_serial_number": caller["serial"],
-            "remote_participant_name": caller["name"],
-            "remote_participant_company": caller["company"],
-            "remote_participant_phone": caller["phone"],
-        }
-    )
-    token = (
-        api.AccessToken(os.environ["LIVEKIT_API_KEY"], os.environ["LIVEKIT_API_SECRET"])
-        .with_identity(f"qa-caller-{uuid.uuid4().hex[:8]}")
-        .with_name(caller["name"])
-        .with_ttl(timedelta(minutes=15))
-        .with_grants(
-            api.VideoGrants(
-                room_join=True,
-                room=room,
-                can_publish=True,
-                can_subscribe=True,
-                can_publish_data=True,
-            )
-        )
-        .with_room_config(
-            api.RoomConfiguration(
-                metadata=metadata,
-                agents=[api.RoomAgentDispatch(agent_name=os.environ["AGENT_NAME"], metadata=metadata)],
-            )
-        )
-        .to_jwt()
-    )
-    return room, token
+
+def page_session(caller: dict[str, str]) -> tuple[str, str, str]:
+    """(LiveKit URL, token, room name) from the product page's own session endpoint, as when a visitor
+    fills in the page's form. The backend picks the agent and its product context; the token dispatches
+    the agent into a fresh room. Blocking: call it in a thread."""
+    _use_certifi()
+    url = (f"{os.environ['APP_BASE_URL'].rstrip('/')}/api/v1/public/organizations/{os.environ['ORG_SLUG']}"
+           f"/products/{os.environ['PRODUCT_SLUG']}/assistant-session")
+    form = {"serial_number": caller["serial"], "customer_name": caller["name"],
+            "company_name": caller["company"], "phone": caller["phone"]}
+    request = urllib.request.Request(url, data=json.dumps(form).encode(), method="POST",
+                                     headers={"Content-Type": "application/json", "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=SESSION_TIMEOUT_S) as response:
+            body = json.load(response)
+        server_url, token = body["server_url"], body["participant_token"]
+        return server_url, token, _room_name(token)
+    except urllib.error.HTTPError as exc:
+        raise SessionError(f"POST {url} answered {exc.code}: {exc.read()[:300].decode('utf-8', 'replace')}") from exc
+    except OSError as exc:  # URLError and timeouts
+        raise SessionError(f"POST {url} failed: {exc}") from exc
+    except (ValueError, KeyError, TypeError) as exc:
+        raise SessionError(f"POST {url} did not return a usable session ({type(exc).__name__})") from exc
+
+
+def _room_name(token: str) -> str:
+    """The room the token is for. The agent's logs are followed by this name, before the call joins."""
+    payload = token.split(".")[1] if token.count(".") == 2 else ""
+    return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))["video"]["room"]
 
 
 def _use_certifi() -> None:
@@ -189,7 +186,7 @@ class Call:
         except TimeoutError as exc:
             raise AgentNeverJoined(
                 f"connected but no agent joined within {agent_join_timeout_s:.0f}s - "
-                f"check AGENT_NAME={os.getenv('AGENT_NAME')!r} is the name the worker registers with"
+                f"check that the agent the page's backend dispatches is running"
             ) from exc
 
     def _register_image_receiver(self) -> None:

@@ -1,9 +1,8 @@
 """
-The answer check: keyword matching. No LLM, no network.
+Keyword matching used only to decide when to stop collecting the spoken answer.
 
-An answer passes when every keyword of test_data/smoke.yaml is said somewhere in it - the keyword
-itself or one of its synonyms, as whole words - in any order and with any wording around it.
-Nothing else is judged: not the order, not the sentences, not what else the agent said.
+The final spoken and texted answer verdicts come from Utilities/llm_judge.py. This module has no
+network access; it checks whether configured terms or synonyms have appeared, as whole words.
 
 Both sides are normalised first (case, punctuation, curly quotes, spoken numbers, units,
 simple plurals), so "Park/Drive switch" holds "park" and "forty to sixty P S I" matches
@@ -18,7 +17,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
 
-from .helpers import straight_quotes
+from Utilities.helpers import straight_quotes
 
 # ---------------------------------------------------------------------------
 # Normalisation

@@ -1,8 +1,8 @@
 """
 The live call's fixed inputs and how one run picks from them.
 
-test_data/smoke.yaml holds the one question every call asks, the keywords its answer must contain,
-and the one image every call asks to see. The serials, one per classification (machine model), are
+test_data/smoke.yaml holds the one question every call asks, its ordered expected answer steps, the
+keywords used only while collecting the answer, and the one image every call asks to see. The serials, one per classification (machine model), are
 the assistant's SERIAL_<model> settings (test_data/assistants.json, loaded by settings.load). Each
 run picks FHRC28 or FHRC36 at random (the fixed-hopper models) and so that model's serial; the
 question and the image never change. The seed is logged so a run
@@ -22,10 +22,10 @@ from typing import Any
 
 import yaml
 
-from . import settings
-from .helpers import digits, last10
-from .keyword_validator import Keyword
-from .settings import MODELS
+from Utilities import settings
+from Utilities.helpers import digits, last10
+from Utilities.keyword_validator import Keyword
+from Utilities.settings import MODELS
 
 SMOKE_MODELS = ("FHRC28", "FHRC36")  # the fixed-hopper models; KB_MODEL can still pin a variable one
 
@@ -38,6 +38,7 @@ class ConfigError(ValueError):
 class Config:
     serials: dict[str, str]  # model -> serial
     question: str
+    expected_steps: tuple[str, ...]
     keywords: tuple[Keyword, ...]
     image: str  # the description of the one knowledge-base image every call asks to see
 
@@ -69,6 +70,19 @@ def _read_keywords(listed: Any, problems: list[str]) -> tuple[Keyword, ...]:
     return tuple(keywords.values())
 
 
+def _read_expected_steps(listed: Any, problems: list[str]) -> tuple[str, ...]:
+    if not isinstance(listed, list) or not listed:
+        problems.append("'expected_steps' must list the ordered answer steps")
+        return ()
+    steps = []
+    for index, value in enumerate(listed, start=1):
+        if not isinstance(value, str) or not value.strip():
+            problems.append(f"expected step {index} must be non-empty text")
+        else:
+            steps.append(" ".join(value.split()))
+    return tuple(steps)
+
+
 def _read_text(value: Any, problem: str, problems: list[str]) -> str:
     if isinstance(value, str) and value.strip():
         return value.strip()
@@ -85,6 +99,7 @@ def load(path: Path = settings.SMOKE_INPUTS) -> Config:
     config = Config(
         serials=_read_serials(problems),
         question=_read_text(data.get("question"), "'question' is empty", problems),
+        expected_steps=_read_expected_steps(data.get("expected_steps"), problems),
         keywords=_read_keywords(data.get("keywords"), problems),
         image=" ".join(_read_text(data.get("image"), "'image' must give the description of one knowledge-base image",
                                   problems).split()),
@@ -100,6 +115,7 @@ class Selection:
     model: str
     serial: str
     question: str
+    expected_steps: tuple[str, ...]
     keywords: tuple[Keyword, ...]
     pinned: str  # "KB_MODEL" or ""
     image: str  # the description of the knowledge-base image the caller asks to see
@@ -111,6 +127,7 @@ class Selection:
             "model": self.model,
             "serial": self.serial,
             "question": self.question,
+            "expectedSteps": list(self.expected_steps),
             "keywords": [{"term": k.term, "synonyms": list(k.synonyms)} for k in self.keywords],
             "image": self.image,
         }
@@ -129,7 +146,8 @@ def choose(seed: int | None = None, config: Config | None = None) -> Selection:
     else:
         model = random.Random(seed).choice(SMOKE_MODELS)
     return Selection(seed=seed, model=model, serial=config.serials[model], question=config.question,
-                     keywords=config.keywords, pinned="KB_MODEL" if pin else "", image=config.image)
+                     expected_steps=config.expected_steps, keywords=config.keywords,
+                     pinned="KB_MODEL" if pin else "", image=config.image)
 
 
 def sms_number_problem(sms_phone: str, caller_phone: str) -> str | None:

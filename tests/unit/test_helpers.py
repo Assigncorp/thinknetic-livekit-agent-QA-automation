@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from livekit_qa.helpers import last10, mask, redact, wait_until
-from livekit_qa.smoke_inputs import sms_number_problem
+from Assistants.Etnyre.config import sms_number_problem
+from Utilities.helpers import last10, mask, redact, wait_until
 
 pytestmark = pytest.mark.offline
 

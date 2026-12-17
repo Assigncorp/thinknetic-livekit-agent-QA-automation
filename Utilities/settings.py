@@ -7,16 +7,13 @@ entry of test_data/assistants.json (the default is the first one). Settings live
     test_data/assistants.json    ASSISTANT_SETTINGS: the agent, its product, the test caller and the
                                  serials, under assistant > environment. Committed, so nothing
                                  secret goes in it.
-    .env, or CI's secrets        ENV_SETTINGS: the LiveKit URL and keys, and SMS_TEST_PHONE. One name
-                                 per environment, the same in .env and in GitHub: no prefix for
-                                 nonprod (LIVEKIT_URL), PROD_ for prod (PROD_LIVEKIT_URL).
+    .env / CI secrets            ENV_SETTINGS: LiveKit credentials, SMS_TEST_PHONE and the OpenAI
+                                 key. Use the setting name for nonprod and PROD_ + name for prod.
 
-A value already in the process environment, unprefixed, wins over both: AGENT_NAME=... make kb, for
-one run. CI passes its secrets this way (.github/workflows/smoke.yml); it has no .env. A blank value
-counts as unset. An assistant setting in .env is ignored, so an old line there can never
-point a run at a different agent from the one picked.
+A value already in the process environment wins over .env or the assistant configuration. CI passes
+secrets this way (.github/workflows/smoke.yml). A blank value counts as unset.
 
-A prod run never takes a nonprod value: a blank PROD_ setting, or an assistant with no "prod" block,
+A prod run never takes a nonprod value: a missing PROD_ setting, or an assistant with no "prod" block,
 stays missing instead of pointing the prod run at nonprod.
 
 Run as a script (make check-env) it shows where each setting comes from, and exits non-zero when
@@ -34,7 +31,7 @@ from pathlib import Path
 
 from dotenv import dotenv_values
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 REPORT = ROOT / "report"  # published: the call report
 REPORT_DATA = REPORT / "data"
 REPORT_INTERNAL = ROOT / "report-internal"  # never published: unit checks, call and worker logs
@@ -51,10 +48,10 @@ MODELS = ("FHRC28", "FHRC36", "VHRS28", "VHRS36")  # the four classifications (m
 
 CREDENTIALS = ("LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET")
 # From .env or CI's secrets. SMS_TEST_PHONE is a real number, so it stays out of the repository.
-ENV_SETTINGS = (*CREDENTIALS, "SMS_TEST_PHONE")
+ENV_SETTINGS = (*CREDENTIALS, "SMS_TEST_PHONE", "OPENAI_API_KEY")
 # From test_data/assistants.json.
 ASSISTANT_REQUIRED = (
-    "AGENT_NAME", "PRODUCT_NAME", "PRODUCT_BRAND", "ORGANIZATION_ID", "ORG_SLUG", "KNOWLEDGE_BASE_ID", "ASSISTANT",
+    "AGENT_NAME", "APP_BASE_URL", "ORG_SLUG", "PRODUCT_SLUG",
     *(f"SERIAL_{model}" for model in MODELS),
 )
 # The optional ones: AGENT_ID is looked up from AGENT_NAME, TEST_CALLER_* default in tests/conftest.py.
@@ -63,7 +60,7 @@ ASSISTANT_SETTINGS = (*ASSISTANT_REQUIRED, "AGENT_ID", "TEST_CALLER_NAME", "TEST
 REQUIRED = (*ENV_SETTINGS, *ASSISTANT_REQUIRED)
 ALL = (*ENV_SETTINGS, *ASSISTANT_SETTINGS)
 # Never printed.
-SECRETS = frozenset({"LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "SMS_TEST_PHONE"})
+SECRETS = frozenset({"LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "SMS_TEST_PHONE", "OPENAI_API_KEY"})
 
 
 class SettingsError(ValueError):
@@ -80,7 +77,7 @@ def prefix() -> str:
 
 
 def setting_name(key: str) -> str:
-    """The name an ENV_SETTINGS setting has for this environment, in .env and as a CI secret."""
+    """The name an ENV_SETTINGS setting has for this environment, .env and CI secrets."""
     return prefix() + key
 
 
@@ -115,33 +112,25 @@ def _assistant_settings(picked: str) -> dict[str, str]:
     return values
 
 
-def _owned(key: str) -> bool:
-    """One of the settings above under any environment's name: LIVEKIT_URL, PROD_LIVEKIT_URL."""
-    return any(key == known or key.endswith("_" + known) for known in ALL)
-
-
 def _dotenv() -> dict[str, str | None]:
-    return dotenv_values(DOTENV) if DOTENV.is_file() else {}
-
-
-def sections() -> list[str]:
-    """The environments .env has a LiveKit URL line for."""
-    return sorted({UNPREFIXED if k == "LIVEKIT_URL" else k.removesuffix("_LIVEKIT_URL").lower()
-                   for k in _dotenv() if k.endswith("LIVEKIT_URL")})
+    return dotenv_values(DOTENV) if not in_ci() and DOTENV.is_file() else {}
 
 
 def load() -> dict[str, str]:
-    """Fill os.environ for this environment and assistant, never over a value already set.
-    Returns where each setting came from. Call once per process."""
+    """Load process, .env, and assistant settings without overwriting process values."""
     os.environ["QA_ENV"] = name()
     dotenv = _dotenv()
-    if not os.getenv("QA_ASSISTANT"):
-        os.environ["QA_ASSISTANT"] = dotenv.get("QA_ASSISTANT") or ""
     picked = os.environ["QA_ASSISTANT"] = assistant()
-    candidates = {k: (v, ".env") for k, v in dotenv.items() if not _owned(k)}  # KB_SEED, KB_MODEL, ...
-    candidates |= {k: (dotenv.get(setting_name(k)), f".env {setting_name(k)}") for k in ENV_SETTINGS}
+    candidates = {
+        key: (dotenv.get(setting_name(key)), f".env {setting_name(key)}")
+        for key in ENV_SETTINGS
+    }
+    candidates |= {
+        key: (dotenv.get(key), ".env")
+        for key in ("KB_SEED", "KB_MODEL", "KB_RETRIES")
+    }
     candidates |= {k: (v, ASSISTANTS.name) for k, v in _assistant_settings(picked).items()}
-    origin: dict[str, str] = {}
+    origin = {key: "process environment" for key in ALL if os.getenv(key)}
     for key, (value, source) in candidates.items():
         if os.getenv(key):
             origin[key] = "process environment"
@@ -156,12 +145,12 @@ def missing(keys: Iterable[str] = REQUIRED) -> list[str]:
 
 
 def in_ci() -> bool:
-    """A GitHub Actions run: the ENV_SETTINGS come from repository secrets, not .env."""
+    """A GitHub Actions run: ENV_SETTINGS come from repository secrets, not .env."""
     return os.getenv("GITHUB_ACTIONS") == "true"
 
 
 def how_to_set(keys: list[str]) -> str:
-    """Where to set missing settings for this run: assistants.json, and CI's secrets or .env."""
+    """Where to set missing settings for this run: assistants.json, CI secrets, or .env."""
     steps = []
     if names := ", ".join(setting_name(k) for k in keys if k in ENV_SETTINGS):
         steps.append(f"set the repository secret(s) {names} (Settings > Secrets and variables > Actions)" if in_ci()
@@ -190,8 +179,6 @@ def main() -> int:
         print(f"   {key:<20} {shown:<45} {where}")
     if absent := missing():
         print(f"== env: {len(absent)} setting(s) missing for {env}: {how_to_set(absent)}")
-        if not ci and env not in (found := sections()):
-            print(f"   .env has no {setting_name('LIVEKIT_URL')} line; environments found: {', '.join(found) or 'none'}")
         return 1
     return 0
 

@@ -1,4 +1,4 @@
-"""Where a run's settings come from: test_data/assistants.json, and .env or CI's secrets. Offline."""
+"""Settings come from .env, CI secrets, and test_data/assistants.json. Offline."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from livekit_qa import settings
+from Utilities import settings
 
 pytestmark = pytest.mark.offline
 
@@ -36,33 +36,48 @@ def _assistants(tmp_path: Path, monkeypatch, entries: dict) -> None:
     monkeypatch.setattr(settings, "ASSISTANTS", path)
 
 
-@pytest.mark.parametrize(("qa_env", "name"), [("", "LIVEKIT_URL"), ("nonprod", "LIVEKIT_URL"),
-                                              ("NONPROD", "LIVEKIT_URL"), ("prod", "PROD_LIVEKIT_URL")])
-def test_nonprod_names_have_no_prefix_and_prods_start_with_prod(clean, qa_env, name):
+@pytest.mark.parametrize(("qa_env", "key", "name"), [
+    ("", "LIVEKIT_URL", "LIVEKIT_URL"), ("nonprod", "LIVEKIT_URL", "LIVEKIT_URL"),
+    ("NONPROD", "LIVEKIT_URL", "LIVEKIT_URL"), ("prod", "LIVEKIT_URL", "PROD_LIVEKIT_URL"),
+    ("prod", "OPENAI_API_KEY", "PROD_OPENAI_API_KEY"),
+])
+def test_nonprod_names_have_no_prefix_and_prods_start_with_prod(clean, qa_env, key, name):
     clean.setenv("QA_ENV", qa_env)
-    assert settings.setting_name("LIVEKIT_URL") == name
+    assert settings.setting_name(key) == name
 
 
-def test_nonprod_reads_the_unprefixed_lines(clean, tmp_path):
-    _dotenv(tmp_path, clean, "LIVEKIT_URL=wss://nonprod\nPROD_LIVEKIT_URL=wss://prod\nKB_SEED=7\n")
+def test_nonprod_reads_dotenv_settings(clean, tmp_path, monkeypatch):
+    _dotenv(tmp_path, monkeypatch,
+            "LIVEKIT_URL=wss://nonprod\nOPENAI_API_KEY=test-key\nKB_SEED=7\nAGENT_NAME=ignored-agent\n")
     origin = settings.load()
-    assert (os.environ["LIVEKIT_URL"], os.environ["KB_SEED"]) == ("wss://nonprod", "7")
+    assert os.environ["LIVEKIT_URL"] == "wss://nonprod"
+    assert os.environ["OPENAI_API_KEY"] == "test-key"
+    assert origin["OPENAI_API_KEY"] == ".env OPENAI_API_KEY"
+    assert os.environ["KB_SEED"] == "7"
+    assert os.environ["AGENT_NAME"] == "thinknetic-agents-nonprod"
     assert origin["LIVEKIT_URL"] == ".env LIVEKIT_URL"
 
 
-def test_prod_reads_prod_lines_and_never_falls_back_to_nonprod(clean, tmp_path):
-    _dotenv(tmp_path, clean, "LIVEKIT_URL=wss://nonprod\nSMS_TEST_PHONE=2125550100\nPROD_LIVEKIT_URL=wss://prod\n")
+def test_prod_reads_prod_dotenv_values_and_never_falls_back_to_nonprod(clean, tmp_path, monkeypatch):
+    _dotenv(tmp_path, monkeypatch,
+            "LIVEKIT_URL=wss://nonprod\nSMS_TEST_PHONE=2125550100\nPROD_LIVEKIT_URL=wss://prod\n")
     clean.setenv("QA_ENV", "prod")
     settings.load()
     assert os.environ["LIVEKIT_URL"] == "wss://prod"
     assert "SMS_TEST_PHONE" in settings.missing()  # PROD_SMS_TEST_PHONE is not set; nonprod's is never used
 
 
-def test_the_process_environment_wins_over_env(clean, tmp_path):
-    _dotenv(tmp_path, clean, "LIVEKIT_URL=wss://from-dotenv\n")
+def test_the_process_environment_wins_over_dotenv(clean, tmp_path, monkeypatch):
+    _dotenv(tmp_path, monkeypatch, "LIVEKIT_URL=wss://from-dotenv\n")
     clean.setenv("LIVEKIT_URL", "wss://from-ci")
     assert settings.load()["LIVEKIT_URL"] == "process environment"
     assert os.environ["LIVEKIT_URL"] == "wss://from-ci"
+
+
+def test_ci_does_not_read_local_dotenv(clean, tmp_path, monkeypatch):
+    _dotenv(tmp_path, monkeypatch, "LIVEKIT_URL=wss://local-file\n")
+    clean.setenv("GITHUB_ACTIONS", "true")
+    assert settings._dotenv() == {}
 
 
 @pytest.mark.parametrize(("qa_env", "ci", "expected"), [
@@ -129,8 +144,8 @@ def test_qa_assistant_picks_the_entry_and_the_first_is_the_default(clean, tmp_pa
     assert os.environ["AGENT_NAME"] == "agent-2"
 
 
-def test_an_assistant_setting_in_env_is_ignored(clean, tmp_path):
-    _dotenv(tmp_path, clean, "AGENT_NAME=old-agent\nSERIAL_FHRC28=K1\n")
+def test_assistant_config_is_used_for_agent_and_serial(clean, tmp_path):
+    _dotenv(tmp_path, clean, "")
     _assistants(tmp_path, clean, {"one": {"nonprod": {"AGENT_NAME": "agent-1", "SERIAL_FHRC28": "K2"}}})
     settings.load()
     assert (os.environ["AGENT_NAME"], os.environ["SERIAL_FHRC28"]) == ("agent-1", "K2")

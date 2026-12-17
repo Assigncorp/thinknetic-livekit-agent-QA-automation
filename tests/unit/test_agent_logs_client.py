@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import pytest
 
-from livekit_qa.agent_logs_client import CallEvents, LogTail, render
-from livekit_qa.keyword_validator import validate
+from Utilities.keyword_validator import validate
+from Utilities.tools import CallEvents, LogTail, render
 
 pytestmark = pytest.mark.offline
 

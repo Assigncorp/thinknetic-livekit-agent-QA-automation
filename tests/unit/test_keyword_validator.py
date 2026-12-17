@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from livekit_qa import smoke_inputs
-from livekit_qa.keyword_validator import Keyword, normalize, validate
+from Assistants.Etnyre import config
+from Utilities.keyword_validator import Keyword, normalize, validate
 
 pytestmark = pytest.mark.offline
 
@@ -31,7 +31,7 @@ MANUALS = {
 
 @pytest.mark.parametrize("model", MANUALS)
 def test_each_models_wording_passes_the_committed_keywords(model):
-    v = validate(smoke_inputs.load().keywords, MANUALS[model])
+    v = validate(config.load().keywords, MANUALS[model])
     assert v.passed, v.explain()
 
 

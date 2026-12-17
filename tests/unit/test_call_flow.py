@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from livekit_qa import call_flow, smoke_inputs
-from livekit_qa.agent_logs_client import LogTail
-from livekit_qa.call_flow import same_image
+from Assistants.Etnyre import config
+from Assistants.Etnyre import main as call_flow
+from Assistants.Etnyre.main import same_image
+from Utilities.tools import LogTail
 
 pytestmark = pytest.mark.offline
 
@@ -18,11 +19,11 @@ def no_pins(monkeypatch):
 
 
 def test_every_call_asks_for_the_one_image_in_the_file(monkeypatch):
-    image = smoke_inputs.load().image
+    image = config.load().image
     assert image.strip()
-    assert {smoke_inputs.choose(seed).image for seed in range(20)} == {image}
+    assert {config.choose(seed).image for seed in range(20)} == {image}
     monkeypatch.setenv("KB_MODEL", "VHRS28")
-    assert smoke_inputs.choose(1).image == image
+    assert config.choose(1).image == image
 
 
 def test_received_image_matches_on_description():

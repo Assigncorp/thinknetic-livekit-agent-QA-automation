@@ -4,9 +4,9 @@ This is the standard smoke test for the deployed Etnyre ChipSpreader support age
 
 1. **Unit checks** (offline):
    - [test_data/smoke.yaml](test_data/smoke.yaml), the call's fixed inputs, is valid
-   - the keyword check
+   - offline tests for the LLM judge
    - reading the agent's logs
-2. **LiveKit KB-steps call** ([test_kb_call.py](tests/live/test_kb_call.py)). One live call to the deployed agent over the LiveKit SDK asks one fixed question, the same on every run. The answer passes when it contains every expected keyword. The caller then asks for the same steps to be texted to a different number (`SMS_TEST_PHONE`), and the text the agent sent is read from the agent's own logs and checked for the same keywords.
+2. **LiveKit KB-steps call** ([test_kb_call.py](tests/live/test_kb_call.py)). One live call to the deployed agent over the LiveKit SDK asks one fixed question, the same on every run. OpenAI evaluates the spoken answer against ordered expected steps. The caller then asks for the same steps to be texted to a different number (`SMS_TEST_PHONE`); the text is read from the agent's own logs and evaluated the same way.
 
 A failure in stage 1 stops the run before the live call. The HTML report is built every time, pass or fail.
 
@@ -28,11 +28,19 @@ First-time setup:
 
 ```bash
 brew install livekit-cli    # the `lk` CLI, to read the agent's logs (CI installs it too)
-cp .env.example .env        # fill in the nonprod section: LIVEKIT_URL, LIVEKIT_API_KEY,
-                            # LIVEKIT_API_SECRET, SMS_TEST_PHONE
+cp .env.example .env        # then fill in the required local values
+```
+
+The runner reads the environment's settings from `.env` and never prints secrets; process
+environment variables override `.env`.
+CI continues to use GitHub Actions Secrets and does not read `.env`.
+
+```bash
 make smoke                  # clean, install, check-env, unit, kb, report - the same steps as CI
 open report/index.html
 ```
+
+`python main.py` is the single top-level entrypoint and runs the same `make smoke` workflow.
 
 | Command | What it does |
 |---|---|
@@ -53,14 +61,16 @@ There are two: **nonprod** (the default) and **prod**. A run's settings come fro
 
 | Where | What |
 |---|---|
-| [test_data/assistants.json](test_data/assistants.json) (committed) | The agent name, product IDs, test caller and serials of each assistant, per environment. See [Assistants](#assistants). |
-| `.env` on a laptop, repository secrets in CI | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` and `SMS_TEST_PHONE`. This repository is public, so these never go in the JSON. |
+| [test_data/assistants.json](test_data/assistants.json) (committed) | The product page (`APP_BASE_URL`, `ORG_SLUG`, `PRODUCT_SLUG`), agent name, test caller and serials of each assistant, per environment. See [Assistants](#assistants). |
+| `.env` locally, repository secrets in CI | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `SMS_TEST_PHONE` and `OPENAI_API_KEY`. This repository is public, so these never go in the JSON. The call itself joins through the product page and needs no LiveKit key; the keys are for reading the agent's logs. |
 
-The `.env` and secret names are the same. Nonprod's have no prefix; prod's start with `PROD_`:
+Nonprod setting names have no prefix; prod's start with `PROD_` in `.env`:
 
 ```bash
 LIVEKIT_URL=wss://…           # nonprod
-PROD_LIVEKIT_URL=wss://…      # prod
+PROD_LIVEKIT_URL=wss://…       # prod
+OPENAI_API_KEY=…               # nonprod OpenAI judge
+PROD_OPENAI_API_KEY=…           # prod OpenAI judge
 ```
 
 - **Pick the environment:** `QA_ENV=prod make smoke` locally. In CI, use the **environment** list under Actions → **qa** → **Run workflow**.
@@ -78,13 +88,13 @@ A prod run only ever reads `PROD_` settings and the assistant's `prod` block, so
 ```json
 {
   "enterprises-product-support-assistant": {
-    "nonprod": { "AGENT_NAME": "thinknetic-agents-nonprod", "PRODUCT_NAME": "Chip Spreader", "…": "…" }
+    "nonprod": { "AGENT_NAME": "thinknetic-agents-nonprod", "PRODUCT_SLUG": "chip-spreader", "…": "…" }
   }
 }
 ```
 
 - **Pick the assistant:** the **assistant** list under Actions → **qa** → **Run workflow**, or `QA_ASSISTANT=<entry> make smoke` locally. Without one, as on a PR, push or scheduled run, the first entry is used.
-- **Change a value:** edit the JSON and commit it. An assistant setting left in `.env` is ignored.
+- **Change a value:** edit the JSON and commit it. LiveKit credentials remain in `.env` or CI secrets.
 - **Add an assistant:** add its entry to the JSON, and its name to the `assistant` list in [smoke.yml](.github/workflows/smoke.yml). GitHub can't fill that list from a file, so `make unit` fails if the two differ.
 - **Run on prod:** add a `"prod"` block to the entry. There is none yet, so a prod run stops at `make check-env`.
 
@@ -92,15 +102,15 @@ Every assistant is asked the same question, from [test_data/smoke.yaml](test_dat
 
 ## The live call
 
-Each run picks one of the two fixed-hopper models, FHRC28 or FHRC36, at random, and starts the call with that model's serial from [test_data/assistants.json](test_data/assistants.json). Whichever model it is, the caller asks the same question from [test_data/smoke.yaml](test_data/smoke.yaml), and the answer is checked for that file's keywords. The caller then asks to see the one image named in that file, the same on every call. Every call follows the same seventeen steps, and each one is a timed checkpoint in the report:
+Each run picks one of the two fixed-hopper models, FHRC28 or FHRC36, at random, and starts the call with that model's serial from [test_data/assistants.json](test_data/assistants.json). Whichever model it is, the caller asks the same question from [test_data/smoke.yaml](test_data/smoke.yaml), and OpenAI judges the answer against its ordered expected steps. The collection keywords only help the caller know when to stop. The caller then asks to see the one image named in that file, the same on every call. Every call follows the same seventeen steps, and each one is a timed checkpoint in the report:
 
 | # | Checkpoint | What happens |
 |---|---|---|
-| 1 | `call_started` | The test joins a fresh room and the agent is dispatched into it. The agent must join within 15 s. |
+| 1 | `call_started` | The test gets a session from the product page's backend, as a visitor does, and joins its fresh room. The backend dispatches the agent. The agent must join within 15 s. |
 | 2 | `greeted` | The agent greets the caller. Serial look-up, read-back and the agent's "last time…" recap are all handled. |
 | 3 | `question_asked` | The test caller asks the question from `test_data/smoke.yaml`. |
-| 4 | `answer_received` | The agent answers. It gives one step per turn, so the caller declines the offer to text the steps, declines the offer to put them on screen, asks for the complete procedure including cautions, and says "done, what's next?" after each step. Collecting stops when every keyword has been said, or at the turn limit. "Let me check" holding turns are ignored. |
-| 5 | `answer_valid` | The combined answer must contain every keyword (rules below). |
+| 4 | `answer_received` | The agent answers. It gives one step per turn, so the caller declines the offer to text the steps, declines the offer to put them on screen, asks for the complete procedure including cautions, and says "done, what's next?" after each step. Collection stops when the configured keywords have been mentioned, or at the turn limit; this is not the pass/fail verdict. "Let me check" holding turns are ignored. |
+| 5 | `answer_valid` | OpenAI evaluates whether the combined answer accurately covers every ordered step from `expected_steps`; equivalent wording is accepted. |
 | 6 | `image_triggered` | While the agent explains the steps, two things must happen, or the check fails (it is never skipped): its image tool searches its image store and pushes a picture to the caller's screen (`pushing_images` in its logs), and the test caller's screen receives it (the agent's `display_images` call). If the store has no picture for the topic, that is a failure, with the searches from the logs as the reason. |
 | 7 | `image_requested` | The caller asks for the image in test_data/smoke.yaml by its description, e.g. *Can you share a picture of the "Operator control panel or console"?*, and says yes if the agent asks to confirm. Two things must happen, or the check fails: **the image tool call** - within 40 s the `share_images` tool runs (`image_requested query=…`) and settles as shared (`image_request_settled status=shared`, or `discarded` when that picture was just shared), with the requested image as the one it shared (`image_outcome_noted … description=…`, matched on the description); and **the image received** - the test caller's screen gets that image (matched on its description). Another image, `not_found`, `failed`, no tool call, or no image on the screen fails, with the reason. |
 | 8 | `text_asked` | The caller asks for the same steps by text. The agent offers the caller's own number; the caller refuses it, gives `SMS_TEST_PHONE` (a different number) and confirms the read-back. The agent must answer the request. |
@@ -111,27 +121,28 @@ Each run picks one of the two fixed-hopper models, FHRC28 or FHRC36, at random, 
 | 13 | `feedback_asked` | The agent must ask for a rating. |
 | 14 | `feedback_answered` | The caller answers with a random integer from 1 to 10, which is logged. |
 | 15 | `call_closed` | The agent must end the call within 30 s. The test always hangs up at the end, so no room is left open. |
-| 16 | `text_valid` | After the call, the text the agent sent must contain every keyword too, like the spoken answer. |
+| 16 | `text_valid` | After the call, OpenAI evaluates whether the texted steps accurately cover the same ordered expected steps. |
 | 17 | `call_log_complete` | After the call, checked from the agent's logs: the call record was written (transcript analysed, summary and notes extracted) and accepted (2xx) by the webhook. |
 
 **Call length.** The call itself, from joining the room to hang-up, should take under **4:59**; the checks that run after it (text, call log) can take longer. `call_closed` shows how long each call took, and a call over 4:59 gets a note in the report. It is never cut short and never fails for this. Only a call that is genuinely stuck is stopped, after 8 minutes.
 
 A failed call is retried once in a fresh room. The report shows that a retry happened and includes both transcripts.
 
-**How the answer is checked.** The check is deterministic keyword matching, with no LLM judge ([keyword_validator.py](src/livekit_qa/keyword_validator.py)).
-- **What passes.** The answer passes when every keyword in `test_data/smoke.yaml` (or one of its listed synonyms) is said somewhere in it. Order and the wording around the keywords don't matter, and nothing else is judged. A keyword matches whole words only, so "park" is not found in "parking".
-- **Normalisation.** Both sides are normalised first: case, punctuation, curly quotes, spoken numbers ("forty to sixty" = "40–60"), units ("P S I" = PSI, "feet per minute" = FPM) and plurals.
-- **What fails.** Any keyword that is never said. The report names each one.
-- **The text.** The texted steps are checked for the same keywords, the same way.
+**How the answer is checked.** OpenAI `gpt-4o-mini` judges the spoken answer and texted steps against the question and ordered `expected_steps` in `test_data/smoke.yaml`. It accepts equivalent wording and fails omitted, out-of-order, contradicted or materially misstated steps. Its verdict and brief explanation are saved in the report. An API error fails that evaluation; it never falls back to keyword matching. The `keywords` list remains only as a stopping heuristic while collecting the spoken answer. Offline tests mock the OpenAI API and make no network calls.
 
-## The question, keywords and serials
+## The question, answer rubric, keywords and serials
 
-[test_data/smoke.yaml](test_data/smoke.yaml) holds what the call asks and expects. Edit it to change any of these; no code change is needed:
+[test_data/smoke.yaml](test_data/smoke.yaml) holds the question, ordered expected answer steps, collection keywords and image:
 
 ```yaml
 question: I've finished my walk-around checks. Can you take me through starting the engine from the operator control panel, in the right order?
 
-keywords:           # every one must be said, in any order
+expected_steps:     # all must be accurately explained, in this order
+  - Put the Park/Drive switch in PARK.
+  - Put the joystick in neutral.
+  - Set the Throttle Run/Idle switch to IDLE.
+
+keywords:           # collection stopping heuristic only; not the pass/fail verdict
   - park
   - term: neutral
     synonyms: [centered, center position]
@@ -156,6 +167,8 @@ Every run checks both files first. It fails before the call, naming every proble
 - a model has no serial
 - two models share a serial
 - the question is empty
+- there is no ordered expected answer step
+- there is no keyword, or a keyword is listed twice
 - there is no keyword, or a keyword is listed twice
 - the image is missing or empty
 
@@ -169,10 +182,10 @@ Every run checks both files first. It fails before the call, naming every proble
   - on failure, **Reference for what failed**: the LiveKit room ID (`RM_…`) and room name of every failed call. Search for these in LiveKit Cloud or the agent logs.
 - **What was checked.** The phone-call check. The unit checks are not in this report.
 - **The phone-call check.**
-  - The question and its expected keywords.
+  - The question and ordered expected answer steps.
   - For each attempt: **Call reference** (LiveKit room ID, room name, start time, agent participant), then **Question asked** (exactly as said on the call) and **Answer received** (the agent's answer turns, in order).
   - The seventeen checkpoints in plain English, each with its result and timing.
-  - **The answer: expected keywords.** For every keyword: the sentence the agent said it in, or "Not said". The texted steps get the same table.
+  - **The answer: LLM evaluation.** The expected steps, verdict, model and explanation for the spoken answer and texted steps.
   - **The call, as it happened.** The full transcript as chat bubbles with timestamps, including the random rating.
 - **Technical details.** A link to the raw call data and the exact command to re-run the same call.
 
@@ -222,29 +235,33 @@ A manual run can also set the seed or the model. GitHub only runs scheduled work
 
 ### Settings in CI
 
-CI reads four settings from the repository secrets with the same names as in `.env` (Settings → Secrets and variables → Actions). It writes no `.env` and never prints a secret. If one is missing, `make check-env` fails the run before the call and names it.
+CI reads the settings below from repository secrets (Settings → Secrets and variables → Actions). It writes no `.env` and never prints a secret. If one is missing, `make check-env` fails the run before the call and names it.
 
 | Setting | Nonprod | Prod |
 |---|---|---|
 | LiveKit project | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | `PROD_LIVEKIT_URL`, `PROD_LIVEKIT_API_KEY`, `PROD_LIVEKIT_API_SECRET` |
 | Number that receives the test text | `SMS_TEST_PHONE` | `PROD_SMS_TEST_PHONE` |
+| OpenAI judge | `OPENAI_API_KEY` | `PROD_OPENAI_API_KEY` |
 
-The repository already has nonprod's four. Everything else comes from [test_data/assistants.json](test_data/assistants.json); repository variables are not read.
+The repository already has nonprod's LiveKit and SMS secrets. Add the OpenAI key as a repository secret. Everything else comes from [test_data/assistants.json](test_data/assistants.json); repository variables are not read.
 
 ## Layout
 
 ```
 pyproject.toml, uv.lock               the Python project and its pinned dependencies
-src/livekit_qa/
-  settings.py                         QA_ENV, QA_ASSISTANT, each setting's name and source, every path; make check-env
-  smoke_inputs.py                     loads test_data/smoke.yaml and the serials; picks the model and so the serial (seeded)
-  call_flow.py                        the seventeen-checkpoint live call
-  dialogue.py                         what the agent and the caller say, and which reply goes with which turn
-  livekit_client.py                   LiveKit room, agent dispatch token, turn reading
-  agent_logs_client.py                the agent's own logs (lk agent logs): texts, callback task, images, call log
-  keyword_validator.py                deterministic keyword check
+main.py                               single top-level entrypoint; starts the full smoke workflow
+Utilities/
+  settings.py                         QA_ENV, assistant selection, .env/CI settings; make check-env
+  tools.py                            the agent's own logs (lk agent logs): texts, callback task, images, call log
+  keyword_validator.py                keyword-based answer-collection stopping heuristic
+  llm_judge.py                        OpenAI semantic answer evaluation
   html_report.py                      report/index.html and report-internal/index.html; make report
   helpers.py                          shared helpers: phone numbers, waiting, text and time
+Assistants/Etnyre/
+  main.py                             the seventeen-checkpoint live call
+  config.py                           loads smoke inputs and selects the model and serial
+  dialogue.py                         what the agent and caller say, and which reply goes with which turn
+  livekit.py                          the product page's session, LiveKit room, turn reading
 test_data/assistants.json             each assistant's agent, product, test caller and serials
 test_data/smoke.yaml                  the question, its keywords and the image
 tests/conftest.py                     loads the settings; the product and caller fixtures

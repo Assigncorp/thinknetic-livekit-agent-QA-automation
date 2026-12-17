@@ -1,6 +1,6 @@
 """
 The KB-steps smoke call: one live call to the deployed agent, seventeen timed checkpoints.
-It asks the one question of test_data/smoke.yaml and checks the answer for that file's keywords.
+It asks the one question of test_data/smoke.yaml and evaluates the answer with an LLM judge.
 
     call_started  greeted  question_asked  answer_received  answer_valid  image_triggered
     image_requested  text_asked  text_triggered  callback_asked  callback_task_created  thanks_sent
@@ -8,19 +8,18 @@ It asks the one question of test_data/smoke.yaml and checks the answer for that 
 
 What is said, and which reply goes with which agent turn, is in dialogue.py. The checkpoints that
 must not rest on the agent's word alone (images, text, callback task, call log) are judged from its
-own logs (agent_logs_client.py), followed for the whole call.
+own logs (Utilities/tools.py), followed for the whole call.
 
 The caller declines the text, declines the offer to put the steps on screen, asks for the
 complete procedure including cautions, says "done, what's next?" after every step, and stops
-collecting as soon as the answer holds every keyword - or the turn limit hits, after reading the
-agent's reply to its last "what's next?". Agent turns left unread before a new request (text,
+collecting when the expected concepts have been mentioned - or the turn limit hits, after reading
+the agent's reply to its last "what's next?". Agent turns left unread before a new request (text,
 callback, thanks) are dropped, so they are never taken as its reply.
 """
 
 from __future__ import annotations
 
 import asyncio
-import os
 import random
 import re
 from collections.abc import Sequence
@@ -28,14 +27,15 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from . import dialogue
-from .agent_logs_client import LogTail, accepted, render, unavailable_reason
-from .dialogue import Rule, asks, first_fit, is_holding, is_idle_check, says
-from .helpers import counts_text, last10, mask, mmss, redact, wait_until
-from .keyword_validator import Keyword, Validation, validate
-from .livekit_client import Call, agent_token
-from .settings import REPORT_INTERNAL, ROOT
-from .smoke_inputs import Selection
+from Assistants.Etnyre import dialogue
+from Assistants.Etnyre.config import Selection
+from Assistants.Etnyre.dialogue import Rule, asks, first_fit, is_holding, is_idle_check, says
+from Assistants.Etnyre.livekit import Call, SessionError, page_session
+from Utilities.helpers import counts_text, last10, mask, mmss, redact, wait_until
+from Utilities.keyword_validator import Keyword, validate
+from Utilities.llm_judge import Evaluation, LLMJudgeError, OpenAIError, evaluate
+from Utilities.settings import REPORT_INTERNAL, ROOT
+from Utilities.tools import LogTail, accepted, render, unavailable_reason
 
 AGENT_JOIN_TIMEOUT_S = 15
 GREETING_TIMEOUT_S = 30
@@ -58,7 +58,7 @@ CHECKPOINTS = {
     "greeted": "Greetings",
     "question_asked": "Question asked",
     "answer_received": "Agent answered",
-    "answer_valid": "Answer keywords matched",
+    "answer_valid": "Answer evaluated by LLM",
     "image_triggered": "Image shown",
     "image_requested": "Requested image shown",
     "text_asked": "Text asked",
@@ -69,7 +69,7 @@ CHECKPOINTS = {
     "feedback_asked": "Rating asked",
     "feedback_answered": "Rating given",
     "call_closed": "Call ended",
-    "text_valid": "Text keywords matched",
+    "text_valid": "Text evaluated by LLM",
     "call_log_complete": "Call log sent",
 }
 # Checkpoints that are noted but never fail the call: the agent may skip the rating question.
@@ -110,7 +110,7 @@ class Attempt:
     checkpoints: dict[str, Checkpoint] = field(default_factory=_all_checkpoints)
     events: list[dict[str, Any]] = field(default_factory=list)
     answer_turns: list[str] = field(default_factory=list)
-    validation: Validation | None = None
+    validation: Evaluation | None = None
     rating: int | None = None
     error: str = ""
     duration_ms: int = 0  # the whole attempt, the post-call log checks included
@@ -123,7 +123,7 @@ class Attempt:
     text_message: str = ""
     text_to: str = ""
     text_delivery: str = ""
-    text_validation: Validation | None = None
+    text_validation: Evaluation | None = None
     sms_phone: str = ""  # the number the text must go to; never written to the published report
     caller_phone: str = ""
     images: list[dict[str, Any]] = field(default_factory=list)  # the agent's image pushes, from its logs
@@ -187,6 +187,7 @@ class _Flow:
         self.call = call
         self.attempt = attempt
         self.tail: LogTail | None = None  # the agent's logs for this room, followed live
+        self.answer_evaluation: asyncio.Task[None] | None = None  # the agent's logs for this room, followed live
         self._last_mark = 0
 
     def mark(self, name: str, passed: bool, detail: str = "") -> None:
@@ -252,13 +253,20 @@ class _Flow:
 # ---------------------------------------------------------------------------
 
 
-async def run_attempt(number: int, selection: Selection, product: dict[str, str], caller: dict[str, str],
-                      rng: random.Random, sms_phone: str) -> Attempt:
+async def run_attempt(number: int, selection: Selection, caller: dict[str, str], rng: random.Random,
+                      sms_phone: str) -> Attempt:
     """One call in a fresh room. Never raises for a failed call: what went wrong is in the Attempt."""
     attempt = Attempt(number, sms_phone=sms_phone, caller_phone=caller["phone"])
-    attempt.room, token = agent_token(product, {**caller, "serial": selection.serial})
     attempt.started_at = datetime.now(timezone.utc).isoformat()
-    call = Call(os.environ["LIVEKIT_URL"], token)
+    try:
+        server_url, token, attempt.room = await asyncio.to_thread(page_session, {**caller, "serial": selection.serial})
+    except SessionError as exc:
+        attempt.error = redact(str(exc), caller["phone"])
+        print(f"[kb] attempt {number} error: {attempt.error}")
+        attempt.checkpoints["call_started"].detail = "the product page's backend gave no session"
+        _close_unreached(attempt)
+        return attempt
+    call = Call(server_url, token)
     flow = _Flow(call, attempt)
     loop = asyncio.get_running_loop()
     started = loop.time()
@@ -277,7 +285,7 @@ async def run_attempt(number: int, selection: Selection, product: dict[str, str]
         _record_call_times(flow)
         attempt.log = call.log_lines
         try:
-            await _after_the_call(flow, selection.keywords)
+            await _after_the_call(flow, selection.question, selection.expected_steps)
         except Exception as exc:  # noqa: BLE001 - debugging aid; never hides the call's own result
             attempt.worker_log_note = f"{type(exc).__name__}: {exc}"
             print(f"[kb] worker logs failed: {attempt.worker_log_note}")
@@ -298,9 +306,8 @@ async def _run_call(flow: _Flow, selection: Selection, rng: random.Random) -> No
         return
 
     await _collect_answer(flow, selection.keywords)
-    attempt.validation = validate(selection.keywords, attempt.answer_turns)
-    print("[kb] validation:\n" + attempt.validation.explain())
-    flow.mark("answer_valid", attempt.validation.passed, keyword_detail(attempt.validation))
+    flow.answer_evaluation = asyncio.create_task(
+        _check_answer_content(flow, selection.question, selection.expected_steps))
 
     await _check_image_triggered(flow)  # images ride along with the answer, so judge them now
     await _request_image(flow, selection.image)
@@ -577,7 +584,9 @@ async def _request_image(flow: _Flow, image: str) -> None:
       * the image received: the test caller's screen gets that image (matched on its description;
         after a `discarded`, the earlier delivery counts)."""
     call, attempt = flow.call, flow.attempt
-    request = attempt.image_request = {"description": image, "tool": None, "matched": False, "received": False}
+    request = attempt.image_request = {
+        "description": image, "tool": None, "matched": False, "received": False, "receivedImages": [],
+    }
     if (tail := flow.logs_for("image_requested")) is None:
         return
     log_from, screen_from = len(tail.lines), len(call.images)
@@ -601,7 +610,9 @@ async def _request_image(flow: _Flow, image: str) -> None:
         since = 0 if hit["status"] == "discarded" else screen_from  # discarded: it reached the screen earlier
         request["received"] = await wait_until(
             lambda: any(same_image(i["description"], image) for i in call.images[since:]), IMAGE_RECEIVE_WAIT_S)
-        attempt.images_received = list(call.images)
+        request["receivedImages"] = [
+            item for item in call.images[since:] if same_image(item["description"], image)
+        ]
         detail = (f"{wanted} shared by the image tool ({tool}) and received by the test caller's screen"
                   if request["received"] else
                   f"{wanted} shared by the image tool ({tool}), but the test caller's screen did not receive it "
@@ -708,24 +719,24 @@ def _record_call_times(flow: _Flow) -> None:
         print(f"[kb] NOTE the call took {mmss(attempt.call_ms / 1000)}, over the {mmss(CALL_TARGET_S)} target")
 
 
-async def _after_the_call(flow: _Flow, keywords: tuple[Keyword, ...]) -> None:
-    """Take the agent's logs to the end, print them, and check the call record and what the text said."""
+async def _after_the_call(flow: _Flow, question: str, expected_steps: tuple[str, ...]) -> None:
+    """Take the agent's logs to the end, print them, and check the call record and text."""
     attempt, tail = flow.attempt, flow.tail
     if tail is not None:
         lines = await tail.finish(CALL_LOG_WAIT_S)
         attempt.worker_log = render(lines)
-        attempt.images = tail.events().image_pushes  # the whole call, not just up to the check
-        attempt.images_received = list(flow.call.images)
         if not lines:
             attempt.worker_log_note = f"the agent's logs had no lines for this room ({tail.diagnosis()})"
     print(f"[kb] worker logs for {attempt.room}: {len(attempt.worker_log)} line(s)" +
           (f" - {attempt.worker_log_note}" if attempt.worker_log_note else ""))
     for line in attempt.worker_log:
         print(f"  [worker] {line}")
+    if flow.answer_evaluation is not None:
+        await flow.answer_evaluation
     if attempt.checkpoints["call_started"].passed:
         _check_call_log(flow)
     if attempt.checkpoints["text_asked"].passed is not None:  # None: the call never got as far as asking
-        _check_text_content(flow, keywords)
+        await _check_text_content(flow, question, expected_steps)
 
 
 def _check_call_log(flow: _Flow) -> None:
@@ -758,8 +769,22 @@ def _check_call_log(flow: _Flow) -> None:
         f"fields {rec['fields']}, summary from {rec['summary_source'] or '-'}"))
 
 
-def _check_text_content(flow: _Flow, keywords: tuple[Keyword, ...]) -> None:
-    """The text must hold the same keywords as the spoken answer."""
+async def _check_answer_content(flow: _Flow, question: str, expected_steps: tuple[str, ...]) -> None:
+    """Use the LLM judge, not literal keyword matching, for the spoken-answer verdict."""
+    attempt = flow.attempt
+    try:
+        result = attempt.validation = await evaluate(question, expected_steps, attempt.answer_turns)
+    except (LLMJudgeError, OpenAIError) as exc:
+        detail = f"LLM evaluation failed ({type(exc).__name__}): {str(exc)[:300]}"
+        print(f"[kb] {detail}")
+        flow.mark("answer_valid", False, detail)
+        return
+    print(f"[kb] answer LLM evaluation ({result.model}): {'PASS' if result.passed else 'FAIL'} - {result.reason}")
+    flow.mark("answer_valid", result.passed, result.reason)
+
+
+async def _check_text_content(flow: _Flow, question: str, expected_steps: tuple[str, ...]) -> None:
+    """Use the LLM judge, not literal keyword matching, for the text-content verdict."""
     attempt = flow.attempt
     events = flow.tail.events() if flow.tail is not None else None
     mine = events.texts_to(attempt.sms_phone) if events else []
@@ -768,18 +793,15 @@ def _check_text_content(flow: _Flow, keywords: tuple[Keyword, ...]) -> None:
         return
     attempt.text_to, attempt.text_message = mine[-1]["to"], mine[-1]["message"]
     attempt.text_delivery = events.text_delivery
-    v = attempt.text_validation = validate(keywords, [attempt.text_message])
-    print("[kb] text validation:\n" + v.explain())
-    flow.mark("text_valid", v.passed, keyword_detail(v))
-
-
-def keyword_detail(v: Validation) -> str:
-    """One line for a keyword checkpoint: what was said, and what was not."""
-    said = ", ".join(i.term for i in v.items if i.passed) or "none"
-    if v.passed:
-        return f"every keyword said: {said}"
-    return (f"{len(v.items) - len(v.failures)} of {len(v.items)} keywords said ({said}); "
-            "never said: " + ", ".join(i.term for i in v.failures))
+    try:
+        result = attempt.text_validation = await evaluate(question, expected_steps, [attempt.text_message])
+    except (LLMJudgeError, OpenAIError) as exc:
+        detail = f"LLM evaluation failed ({type(exc).__name__}): {str(exc)[:300]}"
+        print(f"[kb] {detail}")
+        flow.mark("text_valid", False, detail)
+        return
+    print(f"[kb] text LLM evaluation ({result.model}): {'PASS' if result.passed else 'FAIL'} - {result.reason}")
+    flow.mark("text_valid", result.passed, result.reason)
 
 
 def _close_unreached(attempt: Attempt) -> None:

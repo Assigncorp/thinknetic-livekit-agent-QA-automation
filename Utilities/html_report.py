@@ -13,7 +13,7 @@ Two outputs:
                                  Kept outside report/, which CI publishes.
 
 Inputs
-    report-internal/junit-unit.xml  question file + keyword check + log parsing tests (pytest)
+    report-internal/junit-unit.xml  question file + offline checks (pytest)
     report/data/kb-smoke.json       the live KB-steps call (tests/live/test_kb_call.py)
 """
 
@@ -28,8 +28,8 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-from .helpers import mmss
-from .settings import CALL_RESULT, REPORT, REPORT_INTERNAL, ROOT
+from Utilities.helpers import mmss
+from Utilities.settings import CALL_RESULT, REPORT, REPORT_INTERNAL, ROOT
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -227,24 +227,20 @@ def ist(iso: str) -> str:
     return iso if dt is None else dt.astimezone(IST).strftime("%d %b %Y, %I:%M %p IST")
 
 
-def render_keywords_table(validation: dict) -> str:
-    """One row per expected keyword: where the agent said it, or that it never did."""
-    rows = []
-    for item in validation.get("items", []):
-        synonyms = item.get("synonyms") or []
-        also = f'<br><span class="muted">or: {e(", ".join(synonyms))}</span>' if synonyms else ""
-        said = (e(item.get("said") or "") if item.get("passed") else '<span class="muted">never said</span>')
-        rows.append(
-            f"<tr><td class=kw data-label='Keyword'><strong>{e(item.get('term', ''))}</strong>{also}</td>"
-            f"<td class=said data-label='Where the agent said it'>{said}</td>"
-            f"<td data-label='Result'>{pill(bool(item.get('passed')), 'Said', 'Not said')}</td></tr>")
-    return table(["Keyword", "Where the agent said it", "Result"], "".join(rows))
+def render_evaluation(result: dict | None) -> str:
+    if not result:
+        return '<p class="muted">No LLM evaluation was recorded.</p>'
+    issues = result.get("issues") or []
+    issue_list = (f'<ul class="plain">{"".join(f"<li>{e(issue)}</li>" for issue in issues)}</ul>'
+                  if issues else "")
+    return (f'<p><strong>{pill(result.get("passed"))}</strong> · LLM: {e(result.get("model") or "-")}</p>'
+            f'<p>{e(result.get("reason") or "No explanation returned.")}</p>{issue_list}')
 
 
-def keyword_summary(validation: dict) -> str:
-    items = validation.get("items", [])
-    said = sum(1 for i in items if i.get("passed"))
-    return f"{said} of {len(items)} keywords said. The check passes only when every keyword is said, in any order."
+def render_expected_steps(steps: list[str]) -> str:
+    if not steps:
+        return '<p class="muted">No expected answer steps were recorded.</p>'
+    return f'<ol>{"".join(f"<li>{e(step)}</li>" for step in steps)}</ol>'
 
 
 def render_chat(events: list[dict], rating: int | None) -> str:
@@ -290,41 +286,67 @@ def render_qa(att: dict, fallback_question: str) -> str:
 
 
 def render_images(att: dict, question: str = "") -> str:
-    """The image pushes the agent made while the caller was walked through the steps (read from its logs),
-    with the question that prompted them and the image response the test caller received."""
+    """Render automatic image pushes separately from the image requested by name later."""
     imgs = att.get("images") or {}
     pushes, got = imgs.get("pushes") or [], imgs.get("received") or []
+    request = imgs.get("request") or {}
+    checkpoints = {c.get("name"): c for c in att.get("checkpoints", [])}
+    trigger = checkpoints.get("image_triggered")
+    trigger_failed = trigger is not None and trigger.get("passed") is False
+    requested_images = request.get("receivedImages") or (got if request.get("received") else [])
+    if trigger_failed:
+        # Older call records included later, user-requested images in the trigger snapshot.
+        pushes, got = [], []
     q = asked_question(att, question)
     head = (f'<div class="qa"><h3>Question asked</h3><div class="q">“{e(q or "-")}”</div></div>')
-    if not pushes and not got:
-        return (head + '<h3>Image response</h3><p class="muted">The agent pushed no image to the caller in this attempt.</p>')
+
+    def cards(images: list[dict]) -> str:
+        return "".join(
+            '<li style="margin-bottom:12px">'
+            f'<strong>{e(i.get("description") or "-")}</strong>'
+            + "".join(f'<div><a href="{e(u)}" target="_blank" rel="noopener">{e(u)}</a></div>'
+                      f'<img src="{e(u)}" alt="{e(i.get("description") or "image")}" loading="lazy" '
+                      'style="max-width:320px;max-height:240px;display:block;margin:6px 0;border:1px solid #ddd;border-radius:6px">'
+                      for u in (i.get("urls") or [])) + '</li>' for i in images)
+
     rows = "".join(
         f'<tr><td data-label="When">{e(p["timestamp"][11:23])}</td><td data-label="Image search">{e(p["query"] or "-")}</td>'
         f'<td data-label="Images">{p["images"]}</td><td data-label="Sent to">{e(p.get("to") or "-")}</td>'
         f'<td data-label="Reached the caller">{pill(p["delivered"], "Delivered", "Not delivered", "Not logged")}</td></tr>'
         for p in pushes)
-    cards = "".join(
-        '<li style="margin-bottom:12px">'
-        f'<strong>{e(i.get("description") or "-")}</strong>'
-        + "".join(f'<div><a href="{e(u)}" target="_blank" rel="noopener">{e(u)}</a></div>'
-                  f'<img src="{e(u)}" alt="{e(i.get("description") or "image")}" loading="lazy" '
-                  'style="max-width:320px;max-height:240px;display:block;margin:6px 0;border:1px solid #ddd;border-radius:6px">'
-                  for u in (i.get("urls") or [])) + '</li>' for i in got)
-    return (head + '<h3>Image response received</h3><p class="muted">The agent\'s image tool searches its image store for the '
-            'step being explained, picks the relevant pictures and pushes them to the caller\'s screen. The test caller acts '
-            f'as the screen and records what arrives ({len(got)} received, {sum(p["images"] for p in pushes)} pushed).</p>'
-            + (f'<ul class="plain">{cards}</ul>' if got else '<p class="reason">Nothing reached the test caller.</p>')
-            + ("<h3>Push details</h3>" + table(["When (UTC)", "Image search", "Images", "Sent to", "Reached the caller"], rows)
-               if pushes else ""))
+    if trigger_failed and trigger.get("detail"):
+        automatic_result = f'<p class="reason">{e(trigger["detail"])}</p>'
+    elif pushes and got:
+        automatic_result = (f'<p class="muted">{len(pushes)} push(es), {sum(p["images"] for p in pushes)} image(s) '
+                            f'received: {len(got)}.</p><ul class="plain">{cards(got)}</ul>')
+    elif pushes:
+        automatic_result = '<p class="reason">The agent pushed an image, but none reached the test caller.</p>'
+    else:
+        automatic_result = '<p class="reason">No image was pushed to the caller while the steps were explained.</p>'
+    automatic = ('<h3>Images pushed during the explanation</h3>'
+                 + automatic_result
+                 + (table(["When (UTC)", "Image search", "Images", "Sent to", "Reached the caller"], rows)
+                    if pushes else ""))
+    requested = ""
+    if request:
+        requested = ('<h3>Image requested by name</h3>'
+                     f'<p class="muted">Requested: “{e(request.get("description") or "-")}” · '
+                     f'tool status: {e((request.get("tool") or {}).get("status") or "not called")} · '
+                     f'received: {"yes" if request.get("received") else "no"}</p>'
+                     + (f'<ul class="plain">{cards(requested_images)}</ul>' if requested_images else ""))
+    return head + automatic + requested
 
 
 def render_tool_calls(att: dict) -> str:
     """One table of the agent's tool calls the smoke call verifies, each with the evidence from its logs."""
     cps = {c["name"]: c for c in att["checkpoints"]}
+    trigger = cps.get("image_triggered")
     pushes = (att.get("images") or {}).get("pushes") or []
+    push_summary = (f'{len(pushes)} push(es)' if trigger and trigger.get("passed")
+                    else "not shown during explanation")
     rows = [
         ("Image sharing", "Searches its image store, pushes a picture while explaining the steps, and the caller's screen "
-         "receives it", cps.get("image_triggered"), f'{len(pushes)} push(es)' if pushes else "none"),
+         "receives it", trigger, push_summary),
         ("Requested image", "Image tool (share_images) shares the knowledge-base image the caller asks for by name, and "
          "the caller's screen receives it", cps.get("image_requested"),
          f'asked for “{request["description"]}” · share_images query “{tool["query"]}”, status {tool["status"] or "-"}, '
@@ -383,19 +405,33 @@ def render_checks(att: dict) -> str:
     return f'<ol class="checks">{"".join(items)}</ol>{err}'
 
 
+def call_summary(kb: dict | None, last: dict | None, overall: bool) -> str:
+    if overall:
+        return "Everything checked out: the LLM judged the spoken answer and texted steps correct, and the call closed properly."
+    if not kb:
+        return "The phone-call check did not run."
+    if last:
+        failures = [c for c in last.get("checkpoints", [])
+                    if c.get("passed") is False and not c.get("optional")]
+        failure_text = "; ".join(f'{c.get("label", c.get("name"))}: {c.get("detail") or "failed"}'
+                                 for c in failures)
+        answer = next((c for c in last.get("checkpoints", []) if c.get("name") == "answer_valid"), None)
+        answer_text = (" The spoken answer passed its LLM evaluation." if answer and answer.get("passed") else "")
+        if failure_text:
+            return f"The call failed at: {failure_text}.{answer_text} Details below."
+    return "The phone-call check failed. Details below."
+
+
 def render_attempt(att: dict, question: str, show_checks: bool = True) -> str:
-    v = att.get("validation")
-    keywords = (f'<p class="muted">{e(keyword_summary(v))}</p>' + render_keywords_table(v) if v
-                else '<p class="muted">No answer was checked in this attempt.</p>')
+    answer_evaluation = render_evaluation(att.get("validation"))
     text = att.get("text") or {}
     text_html = ""
     if text.get("message"):
-        tv = text.get("validation")
         text_html = ('<h3>The steps sent by text</h3><p class="muted">What the agent texted, as recorded in its own logs, '
-                     'checked for the same keywords as the spoken answer.</p>'
+                     'evaluated against the same ordered expected steps as the spoken answer.</p>'
                      + (f'<p><strong>Sent to:</strong> the {e(text["to"])}</p>' if text.get("to") else "")
                      + f'<div class="q" style="white-space:pre-wrap">{e(text["message"])}</div>'
-                     + (render_keywords_table(tv) if tv else ""))
+                     + render_evaluation(text.get("validation")))
     checks = f'<h3>The checks</h3>{render_checks(att)}' if show_checks else ""
     chat = (f'<h3>The call, as it happened</h3>{render_chat(att["events"], att.get("rating"))}'
             if not att["passed"] else "")
@@ -404,7 +440,7 @@ def render_attempt(att: dict, question: str, show_checks: bool = True) -> str:
             f'<strong>Run duration</strong> (this attempt\'s test run, post-call checks included): {secs(att["durationMs"])}</p>'
             f'{checks}'
             f'{render_qa(att, question)}'
-            f'<h3>The answer: expected keywords</h3>{keywords}{text_html}'
+            f'<h3>The answer: LLM evaluation</h3>{answer_evaluation}{text_html}'
             f'{chat}')
     title = (f'Attempt {att["number"]} {pill(att["passed"])} '
              f'<span class="time">{e(att.get("roomSid") or att.get("room") or "")}</span>')
@@ -425,7 +461,7 @@ def build() -> str:
     overall = bool(kb and kb["passed"])
 
     sel = (kb or {}).get("selection", {})
-    terms = ", ".join(k.get("term", "") for k in sel.get("keywords") or [])
+    expected_steps = sel.get("expectedSteps") or []
     attempts = (kb or {}).get("attempts", [])
     last = attempts[-1] if attempts else None  # the verdict attempt
     started = meta["startedAt"] or (kb or {}).get("startedAt", "")
@@ -438,9 +474,7 @@ def build() -> str:
         if begin and end:
             duration = secs(int((end - begin).total_seconds() * 1000))
 
-    summary = ("Everything checked out: the support agent answered the test question with every "
-               "expected keyword and closed the call properly." if overall else
-               ("The phone-call check failed. Details below." if kb else "The phone-call check did not run."))
+    summary = call_summary(kb, last, overall)
     commit = (f'<a href="{e(meta["commitUrl"])}">{e(meta["commit"])}</a>' if meta["commitUrl"] else e(meta["commit"]))
     run_link = f' · <a href="{e(meta["runUrl"])}">CI run</a>' if meta["runUrl"] else ""
 
@@ -482,7 +516,7 @@ def build() -> str:
     overview = section("What was checked", ('<ol class="checks">'
                 f'<li><span class="num {"pass" if overall else "fail"}">1</span><div class="grow"><strong>Phone-call check</strong> '
                 f'{pill(kb["passed"] if kb else None)}<div class="muted">A test caller asked the agent the test question '
-                f'and checked the answer for the expected keywords'
+                f'and used an LLM to evaluate its answer against the expected concepts'
                 + (" · retried once" if kb and kb.get("retried") else "")
                 + "".join(f' · <code>{e(room_ref(a))}</code>' for a in attempts)
                 + '</div></div></li></ol>'))
@@ -512,14 +546,15 @@ def build() -> str:
     if attempts:
         checks_top = f'<section class="card"><h2>The checks</h2>{render_checks(last)}</section>'
 
-    # The keywords, up front: each expected keyword against what the agent said, for the verdict attempt.
+    # The LLM verdict, up front, for the verdict attempt.
     steps_top = ""
     if last and last.get("validation"):
         v = last["validation"]
         which = (f' (attempt {last["number"]} of {len(attempts)}, the last one)' if len(attempts) > 1 else "")
-        steps_top = section("The answer: expected keywords vs what the agent said", (
-                     f'<p class="muted">Question: “{e(sel.get("question", ""))}”{e(which)}. {e(keyword_summary(v))}</p>'
-                     + render_keywords_table(v)))
+        steps_top = section("The answer: LLM evaluation", (
+                     f'<p class="muted">Question: “{e(sel.get("question", ""))}”{e(which)}</p>'
+                     f'<h3>Expected answer steps</h3>{render_expected_steps(expected_steps)}'
+                     + render_evaluation(v)))
 
     images_top = ""
     if attempts:
@@ -534,7 +569,7 @@ def build() -> str:
                       'The verdict is the last attempt; every attempt is shown.</p>' if kb.get("retried") else "")
         call = (section("The phone-call check", (
                 f'<p><strong>Question asked:</strong> “{e(sel.get("question", ""))}”</p>'
-                f'<p class="muted">The static question of test_data/smoke.yaml · expected keywords: {e(terms or "-")} · '
+                f'<p class="muted">The static question of test_data/smoke.yaml · LLM evaluates the ordered steps above · '
                 f'seed <code>{e(str(sel.get("seed", "")))}</code></p>'
                 f'{retry_note}'))
                 + "".join(render_attempt(a, sel.get("question", ""), show_checks=i != len(attempts) - 1)
@@ -567,7 +602,7 @@ def build_internal() -> str:
             for c in sorted(unit["cases"], key=lambda c: c["status"] == "passed"))
         body = (f'<section class="card"><h2>Unit checks {pill(unit["passed"])}</h2>'
                 f'<p class="muted">{unit["tests"]} run, {unit["failures"]} failed, {unit["skipped"]} skipped. '
-                'Offline: the static question file, the keyword check and reading the agent\'s logs. '
+                'Offline: the static question file, mocked LLM-judge tests and reading the agent\'s logs. '
                 'Failures are listed first.</p>'
                 + table(["Test", "Result", "Time"], rows, cls="") + "</section>")
     else:

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from livekit_qa import dialogue
-from livekit_qa.dialogue import REPLY_LIMIT, first_fit
+from Assistants.Etnyre import dialogue
+from Assistants.Etnyre.dialogue import REPLY_LIMIT, first_fit
 
 pytestmark = pytest.mark.offline
 

@@ -1,10 +1,10 @@
 SHELL := /bin/bash
 export PYTHONDONTWRITEBYTECODE := 1
 
-# The package is run from src/, not installed.
-PY := PYTHONPATH=src uv run python
+# The source folders are namespace packages at the repository root.
+PY := PYTHONPATH=. uv run python
 
-# The environment the live call targets: nonprod (settings without a prefix in .env) or prod (PROD_...).
+# The environment the live call targets: nonprod or prod (PROD_...).
 export QA_ENV ?= nonprod
 
 .PHONY: help smoke test install clean check-env unit kb report
@@ -12,8 +12,8 @@ export QA_ENV ?= nonprod
 help:
 	@echo "make smoke       - the whole smoke run, same steps as CI: clean, install, check-env, unit, kb, report"
 	@echo "make test        - check-env, unit, kb, report (no clean/install)"
-	@echo "make check-env   - show the environment's settings and where each comes from; fails if one is missing"
-	@echo "make unit        - test_data/smoke.yaml + keyword check + log parsing (offline); results go to report-internal/"
+	@echo "make check-env   - show settings and sources (.env locally, CI secrets in Actions); fail if missing"
+	@echo "make unit        - test_data/smoke.yaml + mocked LLM checks + log parsing (offline); results go to report-internal/"
 	@echo "make kb          - the live LiveKit KB-steps call (KB_SEED / KB_MODEL to pin)"
 	@echo "make report      - build report/index.html (management) and report-internal/index.html (unit checks)"
 	@echo ""
@@ -47,10 +47,10 @@ install:
 	uv sync
 
 check-env:
-	@$(PY) -m livekit_qa.settings
+	@$(PY) -m Utilities.settings
 
 unit:
-	@echo "== unit: test_data/smoke.yaml, keyword check, log parsing"
+	@echo "== unit: test_data/smoke.yaml, mocked LLM checks, log parsing"
 	@mkdir -p report-internal
 	uv run pytest -m offline --junitxml=report-internal/junit-unit.xml
 
@@ -60,4 +60,4 @@ kb:
 	uv run pytest -m live --junitxml=report/data/junit-kb.xml
 
 report:
-	@$(PY) -m livekit_qa.html_report
+	@$(PY) -m Utilities.html_report

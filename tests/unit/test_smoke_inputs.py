@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from livekit_qa import smoke_inputs
+from Assistants.Etnyre import config as smoke_inputs
 
 pytestmark = pytest.mark.offline
 
@@ -22,7 +22,11 @@ def write(tmp_path, body: str):
 
 
 IMAGE = "image: Operator controls\n"
-REST = "question: How do I start it?\nkeywords: [park, neutral, idle]\n" + IMAGE
+EXPECTED = ("Put the Park/Drive switch in PARK.", "Put the joystick in neutral.",
+            "Set the Throttle Run/Idle switch to IDLE.")
+REST = ("question: How do I start it?\nexpected_steps:\n  - Put the Park/Drive switch in PARK.\n"
+        "  - Put the joystick in neutral.\n  - Set the Throttle Run/Idle switch to IDLE.\n"
+        "keywords: [park, neutral, idle]\n" + IMAGE)
 
 
 def test_the_committed_file_is_valid():
@@ -30,6 +34,7 @@ def test_the_committed_file_is_valid():
     assert set(config.serials) == set(smoke_inputs.MODELS)
     assert len(set(config.serials.values())) == 4
     assert config.question.strip()
+    assert config.expected_steps == EXPECTED
     assert config.keywords
     assert config.image
 
@@ -38,6 +43,7 @@ def test_a_minimal_file_loads(tmp_path):
     config = smoke_inputs.load(write(tmp_path, REST))
     assert config.serials == {"FHRC28": "K7174", "FHRC36": "K6758", "VHRS28": "K7170", "VHRS36": "K6757"}
     assert config.question == "How do I start it?"
+    assert config.expected_steps == EXPECTED
     assert [k.term for k in config.keywords] == ["park", "neutral", "idle"]
     assert config.image == "Operator controls"
 
@@ -58,7 +64,8 @@ def test_a_bad_serial_fails_before_any_call(monkeypatch, key, value, message):
 
 
 def test_keywords_can_carry_synonyms(tmp_path):
-    body = IMAGE + "question: Q?\nkeywords:\n  - park\n  - term: neutral\n    synonyms: [center position]\n"
+    body = (IMAGE + "question: Q?\nexpected_steps: [step]\nkeywords:\n  - park\n"
+            "  - term: neutral\n    synonyms: [center position]\n")
     kw = smoke_inputs.load(write(tmp_path, body)).keywords[1]
     assert (kw.term, kw.synonyms) == ("neutral", ("center position",))
 
@@ -69,6 +76,8 @@ def test_keywords_can_carry_synonyms(tmp_path):
     (IMAGE + "question: Q?\n", "'keywords' must list at least one keyword"),
     (IMAGE + "question: Q?\nkeywords: [park, on]\n", "YAML read a keyword as True; quote it"),
     (IMAGE + "question: Q?\nkeywords: [park, PARK]\n", "'PARK' is listed twice"),
+    (IMAGE + "question: Q?\nkeywords: [park]\n", "'expected_steps' must list the ordered answer steps"),
+    (REST.replace("  - Put the joystick in neutral.\n", "  - ''\n"), "expected step 2 must be non-empty text"),
     (REST.replace(IMAGE, ""), "'image' must give the description of one knowledge-base image"),
     (REST.replace(IMAGE, "image: ''\n"), "'image' must give the description"),
     (REST.replace(IMAGE, "image: [Air oiler, Air system]\n"), "'image' must give the description"),
@@ -94,7 +103,8 @@ def test_a_run_uses_a_fixed_hopper_model_and_its_serial():
         s = smoke_inputs.choose(seed)
         assert s.model in smoke_inputs.SMOKE_MODELS
         assert s.serial == config.serials[s.model]
-        assert (s.question, s.keywords, s.image, s.pinned) == (config.question, config.keywords, config.image, "")
+        assert (s.question, s.expected_steps, s.keywords, s.image, s.pinned) == (
+            config.question, config.expected_steps, config.keywords, config.image, "")
 
 
 def test_runs_use_both_fixed_hopper_models():
@@ -124,5 +134,6 @@ def test_kb_model_must_be_one_of_the_four(monkeypatch):
 
 def test_selection_as_dict_is_what_the_report_reads():
     d = smoke_inputs.choose(5).as_dict()
-    assert set(d) == {"seed", "pinned", "model", "serial", "question", "keywords", "image"}
+    assert set(d) == {"seed", "pinned", "model", "serial", "question", "expectedSteps", "keywords", "image"}
+    assert d["expectedSteps"] == list(EXPECTED)
     assert d["keywords"] and all(set(k) == {"term", "synonyms"} for k in d["keywords"])

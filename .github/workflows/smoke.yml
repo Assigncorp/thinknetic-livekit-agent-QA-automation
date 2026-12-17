@@ -5,10 +5,9 @@
 #
 # Environments: every run targets one - NONPROD (the default) or PROD - and one assistant, an entry
 # of test_data/assistants.json (the default is the first). That file holds the agent, product, test
-# caller and serials. CI reads only the LiveKit URL and keys and SMS_TEST_PHONE from repository
+# caller and serials. CI reads the LiveKit credentials, SMS_TEST_PHONE and OpenAI key from repository
 # secrets (Settings > Secrets and variables > Actions), and writes no .env file. NONPROD's names have
-# no prefix (LIVEKIT_URL, ...); PROD's start with PROD_ (PROD_LIVEKIT_URL, ...). They are the same
-# names as in a laptop's .env. Secrets are never printed.
+# no prefix (LIVEKIT_URL, ...); PROD's start with PROD_ (PROD_LIVEKIT_URL, ...). Secrets are never printed.
 # To add an assistant: add its entry to the JSON and its name to the "assistant" list below. GitHub
 # cannot fill the list from a file; the unit checks fail if the two differ.
 # GitHub Pages must be enabled with Source = "GitHub Actions" (Settings > Pages).
@@ -94,7 +93,7 @@ jobs:
       publish: ${{ steps.plan.outputs.publish }}
       environment: ${{ inputs.environment || 'NONPROD' }}
     env:
-      # The environment the run uses (src/livekit_qa/settings.py), and the prefix of its secret
+      # The environment the run uses (Utilities/settings.py), and the prefix of its secret
       # names: none for NONPROD, PROD_ for PROD (settings.setting_name).
       QA_ENV: ${{ inputs.environment || 'NONPROD' }}
       QA_PREFIX: ${{ inputs.environment == 'PROD' && 'PROD_' || '' }}
@@ -143,7 +142,7 @@ jobs:
           mkdir -p report/data report-internal
 
       # Each setting from the secret named QA_PREFIX + the setting (for NONPROD, the existing LIVEKIT_URL,
-      # LIVEKIT_API_KEY, LIVEKIT_API_SECRET and SMS_TEST_PHONE secrets). The rest of the settings are in
+      # LIVEKIT_API_KEY, LIVEKIT_API_SECRET, SMS_TEST_PHONE and OPENAI_API_KEY secrets). The rest are in
       # test_data/assistants.json. No .env file: the values go to the later steps of this job only, and
       # stay masked. A blank one is left unset, so the settings check below names it.
       - name: Read the environment's settings (secrets)
@@ -153,8 +152,9 @@ jobs:
           LIVEKIT_API_KEY:    ${{ secrets[format('{0}LIVEKIT_API_KEY', env.QA_PREFIX)] }}
           LIVEKIT_API_SECRET: ${{ secrets[format('{0}LIVEKIT_API_SECRET', env.QA_PREFIX)] }}
           SMS_TEST_PHONE:     ${{ secrets[format('{0}SMS_TEST_PHONE', env.QA_PREFIX)] }}
+          OPENAI_API_KEY:     ${{ secrets[format('{0}OPENAI_API_KEY', env.QA_PREFIX)] }}
         run: |
-          for name in LIVEKIT_URL LIVEKIT_API_KEY LIVEKIT_API_SECRET SMS_TEST_PHONE; do
+          for name in LIVEKIT_URL LIVEKIT_API_KEY LIVEKIT_API_SECRET SMS_TEST_PHONE OPENAI_API_KEY; do
             value="${!name}"
             [ -n "$value" ] || continue
             case "$value" in *$'\n'*) echo "::error::${QA_PREFIX}${name} has a line break"; exit 1 ;; esac

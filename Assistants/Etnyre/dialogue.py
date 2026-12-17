@@ -28,7 +28,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from .helpers import digits, straight_quotes
+from Utilities.helpers import digits, straight_quotes
 
 # ---------------------------------------------------------------------------
 # What the agent says

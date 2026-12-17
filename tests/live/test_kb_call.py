@@ -7,7 +7,7 @@ answer for its keywords. Then asks to see that file's one image and checks that 
 shown. A failed call is retried once in a fresh
 room; both attempts land in the report.
 
-Results: report/data/kb-smoke.json -> livekit_qa.html_report -> report/index.html.
+Results: report/data/kb-smoke.json -> Utilities.html_report -> report/index.html.
 """
 
 from __future__ import annotations
@@ -19,10 +19,10 @@ from datetime import datetime, timezone
 
 import pytest
 
-from livekit_qa import settings
-from livekit_qa.call_flow import run_attempt
-from livekit_qa.dialogue import FEEDBACK_ASK, says
-from livekit_qa.smoke_inputs import choose, sms_number_problem
+from Assistants.Etnyre.config import choose, sms_number_problem
+from Assistants.Etnyre.dialogue import FEEDBACK_ASK, says
+from Assistants.Etnyre.main import run_attempt
+from Utilities import settings
 
 pytestmark = pytest.mark.live
 
@@ -30,7 +30,7 @@ RESULT = settings.CALL_RESULT
 RETRIES = int(os.getenv("KB_RETRIES") or 1)
 
 
-async def test_kb_steps_call(product, caller):
+async def test_kb_steps_call(caller):
     if missing := settings.missing(settings.CREDENTIALS):
         pytest.skip(f"LiveKit credentials missing: {settings.how_to_set(missing)} (QA_ENV={settings.name()})")
     if missing := settings.missing():
@@ -51,7 +51,7 @@ async def test_kb_steps_call(product, caller):
 
     attempts = []
     for number in range(1, RETRIES + 2):
-        attempt = await run_attempt(number, selection, product, caller, rng, sms_phone)
+        attempt = await run_attempt(number, selection, caller, rng, sms_phone)
         attempts.append(attempt)
         if attempt.passed:
             break
@@ -81,9 +81,11 @@ async def test_kb_steps_call(product, caller):
     if final.checkpoints["feedback_asked"].passed:
         assert any(e["role"] == "agent" and says(e["text"], FEEDBACK_ASK) for e in final.events), "no rating request in the transcript"
     if final.validation and not final.validation.passed:
-        failed += [f"  never said: {i.term}" for i in final.validation.failures]
+        failed.append(f"  spoken answer: {final.validation.reason}")
+        failed += [f"  issue: {issue}" for issue in final.validation.issues]
     if final.text_validation and not final.text_validation.passed:
-        failed += [f"  text, never said: {i.term}" for i in final.text_validation.failures]
+        failed.append(f"  texted answer: {final.text_validation.reason}")
+        failed += [f"  text issue: {issue}" for issue in final.text_validation.issues]
     rooms = "; ".join(f"attempt {a.number}: room {a.room} (sid {a.room_sid or '-'})" for a in attempts)
     assert not failed, (
         f"KB-steps call failed ({len(attempts)} attempt(s); KB_SEED={selection.seed}; {rooms}):\n  "
