@@ -1,11 +1,11 @@
 """
 The LiveKit KB-steps smoke call - one live call to the deployed agent.
 
-Picks FHRC28 or FHRC36 at random (seed logged; KB_SEED / KB_MODEL reproduce or pin it) and
-calls with that model's serial from test_data/assistants.json. Asks test_data/smoke.yaml's one question and checks the
-answer for its keywords. Then asks to see that file's one image and checks that exact image is
-shown. A failed call is retried once in a fresh
-room; both attempts land in the report.
+The same test for every assistant; QA_ASSISTANT picks which. It picks one of the assistant's models at
+random (seed logged; KB_SEED / KB_MODEL reproduce or pin it) and calls with that model's serial. It
+asks the one question of the assistant's smoke.yaml, has the answer judged against its expected steps,
+then asks to see its one image and checks that exact image is shown. A failed call is retried once in
+a fresh room; both attempts land in the report.
 
 Results: report/data/kb-smoke.json -> Utilities.html_report -> report/index.html.
 """
@@ -19,12 +19,12 @@ from datetime import datetime, timezone
 
 import pytest
 
-from Assistants.Etnyre.config import choose, sms_number_problem
-from Assistants.Etnyre.dialogue import FEEDBACK_ASK, says
-from Assistants.Etnyre.main import run_attempt
+from Utilities.config import choose, sms_number_problem
+from Utilities.dialogue import FEEDBACK_ASK, says
+from Utilities.call_flow import run_attempt
 from Utilities import settings
 
-pytestmark = pytest.mark.live
+pytestmark = pytest.mark.agent_call
 
 RESULT = settings.CALL_RESULT
 RETRIES = int(os.getenv("KB_RETRIES") or 1)

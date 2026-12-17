@@ -10,34 +10,34 @@ Last checked on 2026-12-17, after the layout and settings-source migration. If t
 ## 1. What this project is
 
 - **Black-box QA for a deployed voice agent.** The agent under test is the Etnyre ChipSpreader support assistant (`enterprises-product-support-assistant`), running on LiveKit Cloud. Its source lives in a separate repo (`thinknetic-livekit-agents`). The product-page UI test (Playwright) also lives in its own repo.
-- **One suite, the smoke test:** offline unit checks first, then **one live call** through the LiveKit SDK with **17 timed checkpoints**, then an HTML report. A failed call is retried once in a fresh room.
+- **One suite, the smoke test:** offline setup checks first, then **one live call** through the LiveKit SDK with **17 timed checkpoints**, then an HTML report. A failed call is retried once in a fresh room.
 - **Stack:** Python ≥ 3.11 managed with `uv`; pytest and pytest-asyncio; `livekit` and `livekit-api`; PyYAML; python-dotenv. The `lk` CLI reads the agent's own worker logs.
-- **Layout:** the root `main.py` starts the existing smoke workflow; assistant-specific code is in `Assistants/Etnyre/`, with shared code in `Utilities/`.
+- **Layout:** all code is shared, in `Utilities/`. An assistant is a folder in `Assistants/` holding only its own data (`settings.json`, `smoke.yaml`) and checks of that data. The root `main.py` starts the smoke workflow.
 
 ## 2. Safety rule: the live call is real
 
-`make smoke`, `make test` and `make kb` (and CI suites `smoke` / `live`) place a **real call** to the shared agent. Every one:
+`make smoke`, `make test` and `make agent-call` (and CI suites `smoke` / `agent-call`) place a **real call** to the shared agent. Every one:
 
 - sends a **real SMS** to `SMS_TEST_PHONE`,
 - creates a **real callback task** in the task service,
 - writes a **real call log** through the agent's webhook,
 - and on `QA_ENV=prod` does all of this in **production**.
 
-**Never run a live call to check a code change unless you have an explicit OK for that run.** Check changes offline instead: `make unit`, `make check-env`, `make report`, and targeted pytest runs with `-m offline`. If a live run is wanted, offer one pinned with `KB_SEED=<n>` so two runs are comparable. The agent's LLM answers still vary from run to run.
+**Never run a live call to check a code change unless you have an explicit OK for that run.** Check changes offline instead: `make setup-checks`, `make check-env`, `make report`, and targeted pytest runs with `-m setup_checks`. If a live run is wanted, offer one pinned with `KB_SEED=<n>` so two runs are comparable. The agent's LLM answers still vary from run to run.
 
 ## 3. Commands
 
 | Command | Live call? | What it does |
 |---|---|---|
-| `make unit` | no | 155 offline tests (`pytest -m offline`) → `report-internal/junit-unit.xml` |
+| `make setup-checks` | no | 162 offline tests (`pytest -m setup_checks`); the result is in the terminal only |
 | `make check-env` | no | Lists each setting and where it came from (secrets shown as "set"). Fails if a required one is missing. |
-| `make report` | no | Builds `report/index.html` and `report-internal/index.html` from whatever is on disk. Never fails on missing input. |
+| `make report` | no | Builds `report/index.html` from whatever is on disk. Never fails on missing input. |
 | `make install` / `make clean` | no | `uv sync` / delete `report/`, `report-internal/` and caches |
-| `make kb` | **yes** | The live call only (`pytest -m live`) |
-| `make test` | **yes** | check-env → unit → kb → report |
-| `make smoke` | **yes** | clean → install → check-env → unit → kb → report (the same steps as CI) |
+| `make agent-call` | **yes** | The live call only (`pytest -m agent_call`) |
+| `make test` | **yes** | check-env → setup-checks → agent-call → report |
+| `make smoke` | **yes** | clean → install → check-env → setup-checks → agent-call → report (the same steps as CI) |
 
-- One offline test: `uv run pytest -m offline tests/unit/test_keyword_validator.py -k whole_words`
+- One offline test: `uv run pytest -m setup_checks Utilities/tests/setup_checks/test_keyword_validator.py -k whole_words`
 - Settings check: `uv run python -m Utilities.settings`
 - Top-level entrypoint: `python main.py` (runs `make smoke`)
 - Modifiers: `QA_ENV=prod` (environment), `QA_ASSISTANT=<entry>` (assistant), `KB_SEED=<n>` (repeat a run's model), `KB_MODEL=FHRC28` (pin the model), `KB_RETRIES` (default 1).
@@ -52,31 +52,32 @@ Last checked on 2026-12-17, after the layout and settings-source migration. If t
 ├── pyproject.toml, uv.lock      the uv project; pytest finds root namespace packages through pythonpath = ["."]
 ├── main.py                      the top-level entrypoint; starts the full smoke workflow
 ├── .github/workflows/smoke.yml  the "qa" workflow: triggers, settings from secrets, Pages
-├── Utilities/                   shared modules (namespace package; no __init__.py)
-│   ├── settings.py              environment/assistant selection, .env and CI secrets; make check-env
+├── conftest.py                  settings.load() before any import; the `caller` fixture
+├── Utilities/                   shared by every assistant (namespace package; no __init__.py)
+│   ├── call_flow.py             the 17 checkpoints: run_attempt, Attempt/Checkpoint, call flow
+│   ├── livekit.py               the product page's session, LiveKit room, turns, agent state and display_images RPC
+│   ├── dialogue.py              phrase patterns, caller lines and reply rules
+│   ├── config.py                loads and validates the assistant's inputs; selects model + serial
+│   ├── settings.py              environment/assistant selection, models, .env and CI secrets; make check-env
 │   ├── tools.py                 LogTail and CallEvents for `lk agent logs`
 │   ├── keyword_validator.py     collection stopping heuristic
 │   ├── llm_judge.py             OpenAI semantic evaluation of spoken and texted answers
-│   ├── html_report.py           management and internal HTML reports; make report
-│   └── helpers.py               shared phone, text and timing helpers
-├── Assistants/Etnyre/            Etnyre assistant modules (namespace package; no __init__.py)
-│   ├── main.py                  the 17 checkpoints: run_attempt, Attempt/Checkpoint, call flow
-│   ├── config.py                loads and validates smoke.yaml and serials; selects model + serial
-│   ├── dialogue.py              phrase patterns, caller lines and reply rules
-│   └── livekit.py               the product page's session, LiveKit room, turns, agent state and display_images RPC
-├── test_data/assistants.json    each assistant's agent, product, caller and 4 serials, per environment
-├── test_data/smoke.yaml         the question, ordered expected steps, collection keywords, the image
-├── tests/
-│   ├── conftest.py              settings.load() before any import; `product` and `caller` fixtures
-│   ├── unit/test_*.py           offline tests, one file per module (marker: offline)
-│   └── live/test_kb_call.py     the live call (marker: live)
+│   ├── html_report.py           the management HTML report (the call only); make report
+│   ├── helpers.py               shared phone, text and timing helpers
+│   └── tests/
+│       ├── agent_call/test_kb_call.py  the live call, one test for every assistant (marker: agent_call)
+│       └── setup_checks/test_*.py      offline, one file per module (marker: setup_checks)
+├── Assistants/Etnyre/           only what is Etnyre's own
+│   ├── settings.json            models, random_models; agent, product page, caller and serials per environment
+│   ├── smoke.yaml               the question, ordered expected steps, collection keywords, the image
+│   └── tests/test_etnyre.py     offline checks of its own data (marker: setup_checks)
 ├── report/                      gitignored output: the call report, published to GitHub Pages
-└── report-internal/             gitignored output: unit results, call and worker logs, never published
+└── report-internal/             gitignored output: call and worker logs, never published
 ```
 
 How the code is organised:
 
-- **Reply tables** (`Assistants/Etnyre/dialogue.py`): each stage has an ordered tuple of `Rule`s, and the first that fits the agent's turn gives the caller's reply. `_Flow.negotiate` runs a table until a rule gives a result.
+- **Reply tables** (`Utilities/dialogue.py`): each stage has an ordered tuple of `Rule`s, and the first that fits the agent's turn gives the caller's reply. `_Flow.negotiate` runs a table until a rule gives a result.
 - **Log handlers** (`Utilities/tools.py`): `_HANDLERS` maps the first word of a log message to the `CallEvents` method that reads it.
 - **Put a helper used by more than one module in `Utilities/helpers.py`**, and every path in `Utilities/settings.py`.
 
@@ -90,9 +91,9 @@ flowchart TD
     B --> C["install<br/>uv sync"]
     C --> D["check-env<br/>Utilities.settings"]
     D -->|"a required setting is missing"| R
-    D -->|ok| E["unit<br/>pytest -m offline"]
+    D -->|ok| E["setup-checks<br/>pytest -m setup_checks"]
     E -->|"any failure"| R
-    E -->|pass| F["kb<br/>pytest -m live<br/>tests/live/test_kb_call.py"]
+    E -->|pass| F["agent-call<br/>pytest -m agent_call<br/>Utilities/tests/agent_call/test_kb_call.py"]
     F --> R["report<br/>Utilities.html_report<br/>always runs, pass or fail"]
     R --> X["exit code = the run's verdict"]
 ```
@@ -107,14 +108,14 @@ flowchart LR
         mk["Makefile"]
         wf["smoke.yml (CI)"]
     end
-    subgraph sg_tests["tests/"]
-        t_live["live/test_kb_call.py"]
-        t_off["unit/test_*.py<br/>offline"]
+    subgraph sg_tests["Utilities/tests/"]
+        t_live["agent_call/test_kb_call.py"]
+        t_off["setup_checks/test_*.py<br/>offline"]
     end
-    subgraph sg_pkg["Utilities/ + Assistants/Etnyre/"]
+    subgraph sg_pkg["Utilities/"]
         m_set["settings.py"]
-        m_in["Assistants/Etnyre/config.py"]
-        m_flow["Assistants/Etnyre/main.py"]
+        m_in["config.py"]
+        m_flow["call_flow.py"]
         m_dlg["dialogue.py"]
         m_call["livekit.py"]
         m_logs["tools.py"]
@@ -122,9 +123,9 @@ flowchart LR
         m_rep["html_report.py"]
         m_help["helpers.py"]
     end
-    m_conf["tests/conftest.py<br/>settings.load + fixtures"]
-    d_yaml[("test_data/smoke.yaml")]
-    d_json[("test_data/assistants.json")]
+    m_conf["conftest.py<br/>settings.load + fixtures"]
+    d_yaml[("Assistants/&lt;name&gt;/smoke.yaml")]
+    d_json[("Assistants/&lt;name&gt;/settings.json")]
     d_env[(".env")]
     x_lk["lk CLI<br/>lk agent logs"]
     x_sdk["LiveKit SDK"]
@@ -144,13 +145,13 @@ flowchart LR
     m_call --> x_sdk
 ```
 
-### 5.3 Inside the live call: `test_kb_steps_call` → `Assistants/Etnyre/main.py:run_attempt`
+### 5.3 Inside the live call: `test_kb_steps_call` → `Utilities/call_flow.py:run_attempt`
 
 ```mermaid
 flowchart TD
     S["test_kb_call.test_kb_steps_call<br/>skip if LiveKit keys missing, fail if a setting is missing<br/>config.sms_number_problem<br/>config.choose: seed, model, serial"] --> L0
 
-    subgraph sg_att["Assistants/Etnyre/main.py:run_attempt: one attempt in a fresh room, stopped after 8 min"]
+    subgraph sg_att["Utilities/call_flow.py:run_attempt: one attempt in a fresh room, stopped after 8 min"]
         L0["_follow_logs: LogTail.start<br/>follows lk agent logs for the whole call"] --> C1
         C1["1 call_started<br/>page_session, then _connect: Call.connect, agent within 15 s"] --> C2
         C2["2 greeted<br/>first agent turn within 30 s"] --> C3
@@ -184,7 +185,7 @@ Any exception, and the 8-minute deadline, also land in `finally`. The checkpoint
 
 Where each checkpoint gets its verdict:
 
-| # | Checkpoint | Set in (`Assistants/Etnyre/main.py`) | Judged from |
+| # | Checkpoint | Set in (`Utilities/call_flow.py`) | Judged from |
 |---|---|---|---|
 | 1 | `call_started` | `_connect` | the room: an AGENT participant joined |
 | 2 | `greeted` | `_greet_and_ask` | the transcript |
@@ -207,7 +208,7 @@ Where each checkpoint gets its verdict:
 
 ```mermaid
 sequenceDiagram
-    participant T as Test caller (Assistants/Etnyre/main.py + livekit.Call)
+    participant T as Test caller (Utilities/call_flow.py + livekit.Call)
     participant B as Product page backend
     participant R as LiveKit room
     participant A as Deployed agent
@@ -231,31 +232,27 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    AJ[("test_data/assistants.json")] -->|"SERIAL_*, through settings.load"| SEL
-    Y[("test_data/smoke.yaml")] -->|"config.load + choose"| SEL["Selection<br/>seed, model, serial,<br/>question, expected steps,<br/>keywords, image"]
-    SEL --> RA["Assistants.Etnyre.main.run_attempt"]
+    AJ[("Assistants/&lt;name&gt;/settings.json")] -->|"SERIAL_*, through settings.load"| SEL
+    Y[("Assistants/&lt;name&gt;/smoke.yaml")] -->|"config.load + choose"| SEL["Selection<br/>seed, model, serial,<br/>question, expected steps,<br/>keywords, image"]
+    SEL --> RA["Utilities.call_flow.run_attempt"]
     RA --> ATT["Attempt.as_dict<br/>SMS and caller numbers masked"]
     ATT --> J[("report/data/kb-smoke.json")]
     RA --> LG[("report-internal/<br/>call-log-attempt-N.txt<br/>worker-log-attempt-N.txt")]
-    U["pytest -m offline"] --> JU[("report-internal/junit-unit.xml")]
     J --> BR["Utilities.html_report"]
-    JU --> BR
-    LG --> BR
     BR --> H1["report/index.html<br/>management: the call only<br/>published to GitHub Pages"]
-    BR --> H2["report-internal/index.html<br/>engineers: unit checks + log links<br/>CI artifact only"]
 ```
 
-`pytest -m live` also writes `report/data/junit-kb.xml`. The report builder doesn't read it. The schema the report reads is `Attempt.as_dict()` plus the wrapper that `test_kb_call.py` writes.
+`pytest -m agent_call` also writes `report/data/junit-agent-call.xml`. The report builder doesn't read it. The schema the report reads is `Attempt.as_dict()` plus the wrapper that `test_kb_call.py` writes.
 
 ### 5.6 How a setting is resolved (`settings.load`)
 
 ```mermaid
 flowchart TD
-    Q["QA_ENV: nonprod (default) or prod<br/>QA_ASSISTANT: an assistants.json entry (default: the first)"] --> P1
+    Q["QA_ENV: nonprod (default) or prod<br/>QA_ASSISTANT: a folder in Assistants/ (default: DEFAULT_ASSISTANT)"] --> P1
     P1{"Process environment has KEY?<br/>CI passes its secrets this way"} -->|yes| USE["use it"]
     P1 -->|no| K{"Which kind of setting?"}
     K -->|"ENV_SETTINGS:<br/>LiveKit URL and keys, SMS_TEST_PHONE"| P2{".env has the environment setting?<br/>KEY for nonprod, PROD_KEY for prod}
-    K -->|"ASSISTANT_SETTINGS:<br/>agent, product page, caller, serials"| P3{"assistants.json has it under<br/>assistant > environment?"}
+    K -->|"the assistant's settings:<br/>agent, product page, caller, serials"| P3{"the assistant's settings.json has it<br/>under the environment?"}
     P2 -->|yes| USE
     P3 -->|yes| USE
     P2 -->|no| MISS["missing: check-env fails<br/>(test_kb_call skips if the LiveKit keys are missing, fails otherwise)"]
@@ -272,12 +269,12 @@ flowchart TD
     T2["push to develop"] --> PLAN
     T3["schedule Mon-Fri 06:00 IST<br/>runs only from the default branch"] --> PLAN
     T4["workflow_dispatch<br/>environment, assistant, suite, kb_seed, kb_model"] --> PLAN
-    PLAN["Plan the suite<br/>smoke = unit + kb, unit, live = kb only<br/>publish only on develop or develop-phase1_basic"] --> SET
+    PLAN["Plan the suite<br/>smoke = setup-checks + agent-call, or either one alone<br/>publish only on develop or develop-phase1_basic"] --> SET
     SET["Read the 4 ENV_SETTINGS secrets,<br/>named QA_PREFIX + KEY, passed on unprefixed"] --> INS["make install"]
     INS --> CHK["make check-env"] --> LKI["install the lk CLI"]
-    LKI --> UNIT["make unit"] --> KB["make kb<br/>only if unit passed"]
+    LKI --> UNIT["make setup-checks"] --> KB["make agent-call<br/>only if setup-checks passed"]
     KB --> REP["make report, always"]
-    REP --> ART["artifacts: ENV-SUITE-report-N<br/>and ENV-internal-unit-checks-N"]
+    REP --> ART["artifacts: ENV-SUITE-report-N<br/>and ENV-internal-logs-N"]
     REP --> PG{"publish?"}
     PG -->|yes| PUB["publish job: deploy report/ to GitHub Pages"]
     REP --> V["Verdict: step summary,<br/>fails if any planned stage failed"]
@@ -287,13 +284,13 @@ Runs on the same environment queue behind each other (`concurrency: qa-<ENV>`). 
 
 ## 6. Design decisions (don't undo without asking)
 
-- **Answer pass/fail uses the OpenAI LLM judge** ([llm_judge.py](Utilities/llm_judge.py)); it evaluates ordered `expected_steps` from `test_data/smoke.yaml` and accepts equivalent wording. Keyword matching remains only as a stopping heuristic during answer collection. LLM/API errors fail the evaluation; do not silently fall back to keyword matching. Offline tests mock the API.
-- **Fixed inputs.** There is one question and one image (`Operator control panel or console`), both in `test_data/smoke.yaml`. The only random choice is the model, FHRC28 or FHRC36 (seeded). `KB_MODEL` can pin any of the four.
+- **Answer pass/fail uses the OpenAI LLM judge** ([llm_judge.py](Utilities/llm_judge.py)); it evaluates ordered `expected_steps` from the assistant's `smoke.yaml` and accepts equivalent wording. Keyword matching remains only as a stopping heuristic during answer collection. LLM/API errors fail the evaluation; do not silently fall back to keyword matching. Offline tests mock the API.
+- **Fixed inputs.** There is one question and one image (`Operator control panel or console`), both in the assistant's `smoke.yaml`. The only random choice is the model, FHRC28 or FHRC36 (seeded). `KB_MODEL` can pin any of the four.
 - **Each model has its own product and image store.** The image is confirmed only in FHRC28's and FHRC36's stores. When an image check fails, find which model ran and its `kb_id` (`searching_images kb_id=…` in the worker log) before blaming the question. Both image checks hard-fail. They are never skipped.
 - **Two environments only:** nonprod (setting names without a prefix) and prod (`PROD_` prefix). Locally, secrets are loaded from `.env`; CI reads repository secrets.
-- **Settings live in two places.** Each assistant's agent, product, caller and serials are in `test_data/assistants.json`, picked by `QA_ASSISTANT` or CI's **assistant** dropdown. The LiveKit URL and keys, `SMS_TEST_PHONE` and `OPENAI_API_KEY` are in `.env` or CI secrets. **The repository is public: never put a secret or a real phone number in the JSON.** CI never reads or writes a `.env`, and doesn't read repository variables.
-- **Two reports.** `report/` is for management and is published. `report-internal/` is for engineers and is never published. Phone numbers are masked (`helpers.mask` / `redact`) in anything that goes into `report/`. Secrets are never printed.
-- **The layout is the user's choice** (2026-12-17): root `main.py`, shared code in `Utilities/`, assistant-specific code in `Assistants/Etnyre/`, with `tests/` and `test_data/` preserved. Folder names follow the agreed capitalization, filenames are lowercase, and no `__init__.py` files are used. Keep the report output and call behavior unchanged.
+- **Settings live in two places.** Each assistant's agent, product, caller and serials are in `Assistants/<name>/settings.json`, picked by `QA_ASSISTANT` or CI's **assistant** dropdown. The LiveKit URL and keys, `SMS_TEST_PHONE` and `OPENAI_API_KEY` are in `.env` or CI secrets. **The repository is public: never put a secret or a real phone number in the JSON.** CI never reads or writes a `.env`, and doesn't read repository variables.
+- **One report.** `report/` is for management and is published. It shows the live call only; never put setup checks in it. `report-internal/` holds the call and worker logs for engineers and is never published. Phone numbers are masked (`helpers.mask` / `redact`) in anything that goes into `report/`. Secrets are never printed.
+- **The layout is the user's choice** (2026-12-17): the project will gain more assistants, so shared code exists once in `Utilities/` and an assistant's folder holds only its own data. Never copy code or the call test into an assistant's folder, and never name an assistant's models in shared code. There is no top-level `tests/` or `test_data/`. Folder names are capitalized, filenames are lowercase, and there are no `__init__.py` files.
 - **Data structures are used where they simplify the code** (rule tables, handler maps, sets, counters), not for their own sake.
 
 ## 7. Branches and CI
@@ -306,7 +303,7 @@ feature branch (e.g. develop-phase1_basic) --PR--> develop --PR--> master
 - **PRs into `develop` wait for code review** by the management team. Never merge them, and never push to `develop` or `master` directly, unless the user explicitly asks.
 - **Pages:** call runs on `develop` and `develop-phase1_basic` publish their report (the list is in the "Plan the suite" step). Each publishing branch must also be allowed under Settings → Environments → github-pages → Deployment branches. `develop` isn't allowed yet, and adding it needs a repo admin.
 - **Daily schedule:** GitHub runs schedules only from the default branch. That is still `master`, which has no workflow file, so the weekday 06:00 IST run doesn't happen until an admin makes `develop` the default branch.
-- **Manual run on any branch** (no PR needed): `gh workflow run 360675564 --ref <branch> -f environment=NONPROD -f suite=unit`. With `suite=smoke` or `suite=live` it makes a live call, so it needs an explicit OK.
+- **Manual run on any branch** (no PR needed): `gh workflow run 360675564 --ref <branch> -f environment=NONPROD -f suite=setup-checks`. With `suite=smoke` or `suite=agent-call` it makes a live call, so it needs an explicit OK.
 - **Other branches:** `develop-sanity` is the KB sanity suite (manual trigger only). Don't merge it into `develop` as it is, because it would replace the smoke test there. `feature/bearcat-roadsaver` is built on the old `develop`. The old 411-test suite lives in `develop`'s history at `31a88ed`.
 - Commit or push only when asked.
 
@@ -321,7 +318,7 @@ feature branch (e.g. develop-phase1_basic) --PR--> develop --PR--> master
 - One event loop for the whole session (pyproject `asyncio_default_*_loop_scope = "session"`), because the LiveKit SDK binds its handles to their loop.
 
 **Tests**
-- Every test module sets `pytestmark = pytest.mark.offline` or `pytest.mark.live`. Offline tests must never touch the network.
+- Every test module sets `pytestmark = pytest.mark.setup_checks` or `pytest.mark.agent_call`. Offline tests must never touch the network.
 - Test names read as sentences: `test_a_bad_file_fails_before_any_call`.
 - Log fixtures in `test_agent_logs_client.py` copy real `lk agent logs` lines. When the agent's log format changes, update them with real lines.
 
@@ -329,15 +326,15 @@ feature branch (e.g. develop-phase1_basic) --PR--> develop --PR--> master
 
 | To change… | Edit | Check offline with |
 |---|---|---|
-| an assistant's agent, product, caller or serials, or a new assistant | `test_data/assistants.json`; a new entry's name also goes in the `assistant` dropdown in `smoke.yml` | `make unit` (test_settings compares the two), `make check-env` |
-| the question, keywords, synonyms or image | `test_data/smoke.yaml` only, no code | `make unit` (test_smoke_inputs, test_keyword_validator) |
-| how spoken forms normalise (numbers, units, plurals) | `keyword_validator.py` | `make unit` (test_keyword_validator) |
-| how the caller reads the agent's wording | the phrase patterns at the top of `dialogue.py` (`READY`, `TEXT_OFFER`, `FEEDBACK_ASK`, …) | `make unit` (test_dialogue); a live run only with an OK |
-| what the caller says, or when | the caller lines and `Rule` tables in `dialogue.py`. Order matters: the first rule that fits wins | `make unit` (test_dialogue) |
-| a timeout | the `*_S` constants at the top of `Assistants/Etnyre/main.py` | `make unit` |
-| parsing of the agent's logs | a `CallEvents` method and its `_HANDLERS` entry in `Utilities/tools.py` | `make unit` (test_agent_logs_client) |
-| a setting | `Utilities/settings.py` (`ASSISTANT_REQUIRED` / `ASSISTANT_SETTINGS`) and `test_data/assistants.json`; or for a secret `ENV_SETTINGS` / `SECRETS`, the settings step in `smoke.yml` (both the `env:` map and the `for name in` list), README "Settings in CI" | `make unit` (test_settings checks the workflow against `settings.ENV_SETTINGS`) |
-| a checkpoint | `Assistants.Etnyre.main.CHECKPOINTS` (and `OPTIONAL`), a `flow.mark(...)` call, the README checkpoint table | `make unit`, `make report` |
+| an assistant's agent, product, caller or serials, or a new assistant | `Assistants/<name>/settings.json`; a new folder's name also goes in the `assistant` dropdown in `smoke.yml` | `make setup-checks` (test_settings compares the two), `make check-env` |
+| the question, keywords, synonyms or image | the assistant's `smoke.yaml` only, no code | `make setup-checks` (test_config, test_etnyre) |
+| how spoken forms normalise (numbers, units, plurals) | `keyword_validator.py` | `make setup-checks` (test_keyword_validator) |
+| how the caller reads the agent's wording | the phrase patterns at the top of `dialogue.py` (`READY`, `TEXT_OFFER`, `FEEDBACK_ASK`, …) | `make setup-checks` (test_dialogue); a live run only with an OK |
+| what the caller says, or when | the caller lines and `Rule` tables in `dialogue.py`. Order matters: the first rule that fits wins | `make setup-checks` (test_dialogue) |
+| a timeout | the `*_S` constants at the top of `Utilities/call_flow.py` | `make setup-checks` |
+| parsing of the agent's logs | a `CallEvents` method and its `_HANDLERS` entry in `Utilities/tools.py` | `make setup-checks` (test_agent_logs_client) |
+| a setting | `Utilities/settings.py` (`ASSISTANT_REQUIRED` / `ASSISTANT_OPTIONAL`) and each assistant's `settings.json`; or for a secret `ENV_SETTINGS` / `SECRETS`, the settings step in `smoke.yml` (both the `env:` map and the `for name in` list), README "Settings in CI" | `make setup-checks` (test_settings checks the workflow against `settings.ENV_SETTINGS`) |
+| a checkpoint | `Utilities.call_flow.CHECKPOINTS` (and `OPTIONAL`), a `flow.mark(...)` call, the README checkpoint table | `make setup-checks`, `make report` |
 | the report | `Utilities/html_report.py`. Its input schema is `Attempt.as_dict()` | `make report` (re-renders from the existing `report/data/`) |
 
 When behaviour changes, update [README.md](README.md) in the same change: it documents every checkpoint, command and setting. Update this file too if the map changes.

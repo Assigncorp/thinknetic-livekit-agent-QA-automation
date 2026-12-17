@@ -8,7 +8,7 @@ import pytest
 
 from Utilities import llm_judge
 
-pytestmark = pytest.mark.offline
+pytestmark = pytest.mark.setup_checks
 
 
 class _Completions:

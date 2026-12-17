@@ -4,35 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from Assistants.Etnyre import config
 from Utilities.keyword_validator import Keyword, normalize, validate
 
-pytestmark = pytest.mark.offline
+pytestmark = pytest.mark.setup_checks
 
 STARTUP = ["park", "neutral", "idle"]
-
-# Each model's first start-up steps, worded the way its manual puts them. Whichever serial a call
-# uses, an answer like these must pass on the keywords in test_data/smoke.yaml.
-MANUALS = {
-    "VHRS28": ["Verify Park/Drive switch (item 2 on panel) is in the **PARK** position.",
-               "Verify the Speed/Direction joystick (item 9) is in the **neutral** position.",
-               "Turn the Throttle Run/Idle switch (item 37) to the **IDLE** position."],
-    "FHRC28": ["Place the **Park/Drive switch** in the **Park** position.",
-               "Verify the **control joystick** is in the **neutral** (center) position.",
-               "Place the **Throttle Run/Idle switch** in the **Idle** position."],
-    "VHRS36": ["Place **Park/Drive switch** in **PARK** position.",
-               "Place **joystick** in **NEUTRAL** position.",
-               "Place **Throttle Run/Idle switch** in **IDLE** position."],
-    "FHRC36": ["Set Throttle: Place the Throttle Run/Idle switch (Ref 32) in the **IDLE** position.",
-               "Set Mode: Confirm Park/Drive switch (Ref 2) is in **PARK**.",
-               "Confirm Joystick Neutral: Verify the Speed/Direction Control Handle (Ref 9) is in neutral."],
-}
-
-
-@pytest.mark.parametrize("model", MANUALS)
-def test_each_models_wording_passes_the_committed_keywords(model):
-    v = validate(config.load().keywords, MANUALS[model])
-    assert v.passed, v.explain()
 
 
 def test_spoken_one_step_per_turn_passes():

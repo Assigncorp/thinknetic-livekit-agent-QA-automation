@@ -1,15 +1,15 @@
-"""The image request: the one image test_data/smoke.yaml names, and how the agent's share is matched to it. Offline."""
+"""The image request: the one image the assistant's smoke.yaml names, and how the agent's share is matched to it. Offline."""
 
 from __future__ import annotations
 
 import pytest
 
-from Assistants.Etnyre import config
-from Assistants.Etnyre import main as call_flow
-from Assistants.Etnyre.main import same_image
+from Utilities import config
+from Utilities import call_flow
+from Utilities.call_flow import same_image
 from Utilities.tools import LogTail
 
-pytestmark = pytest.mark.offline
+pytestmark = pytest.mark.setup_checks
 
 
 @pytest.fixture(autouse=True)

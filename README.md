@@ -2,11 +2,11 @@
 
 This is the standard smoke test for the deployed Etnyre ChipSpreader support agent. It runs against one environment at a time: nonprod by default, or prod (see [Environments](#environments)). Every run executes two stages in order:
 
-1. **Unit checks** (offline):
-   - [test_data/smoke.yaml](test_data/smoke.yaml), the call's fixed inputs, is valid
+1. **Setup checks** (offline):
+   - [smoke.yaml](Assistants/Etnyre/smoke.yaml), the call's fixed inputs, is valid
    - offline tests for the LLM judge
    - reading the agent's logs
-2. **LiveKit KB-steps call** ([test_kb_call.py](tests/live/test_kb_call.py)). One live call to the deployed agent over the LiveKit SDK asks one fixed question, the same on every run. OpenAI evaluates the spoken answer against ordered expected steps. The caller then asks for the same steps to be texted to a different number (`SMS_TEST_PHONE`); the text is read from the agent's own logs and evaluated the same way.
+2. **LiveKit KB-steps call** ([test_kb_call.py](Utilities/tests/agent_call/test_kb_call.py)). One live call to the deployed agent over the LiveKit SDK asks one fixed question, the same on every run. OpenAI evaluates the spoken answer against ordered expected steps. The caller then asks for the same steps to be texted to a different number (`SMS_TEST_PHONE`); the text is read from the agent's own logs and evaluated the same way.
 
 A failure in stage 1 stops the run before the live call. The HTML report is built every time, pass or fail.
 
@@ -36,7 +36,7 @@ environment variables override `.env`.
 CI continues to use GitHub Actions Secrets and does not read `.env`.
 
 ```bash
-make smoke                  # clean, install, check-env, unit, kb, report - the same steps as CI
+make smoke                  # clean, install, check-env, setup-checks, agent-call, report - the same steps as CI
 open report/index.html
 ```
 
@@ -47,11 +47,11 @@ open report/index.html
 | `QA_ENV=prod make smoke` | The same run against prod. Works with every command below. |
 | `make check-env` | Shows the environment's settings and where each one comes from (secrets are shown as "set"). Fails if one the live call needs is missing. |
 | `make test` | The same sequence without the clean and install steps. |
-| `make unit` | Unit checks only. Results go to the internal report, `report-internal/index.html`. |
-| `make kb` | Live call only. |
+| `make setup-checks` | Setup checks only, with no call. Results show in the terminal, not in a report. |
+| `make agent-call` | Live call only. |
 | `make report` | Builds `report/index.html` from whatever has run. |
-| `KB_SEED=123456789 make kb` | Repeats a run's exact model (and so serial). The seed is printed and shown in the report. |
-| `KB_MODEL=FHRC28 make kb` | Pins the model, and so its serial. Any of the four models works here, but each has its own image store, and the image in [test_data/smoke.yaml](test_data/smoke.yaml) is confirmed only in FHRC28's and FHRC36's, so a VHRS model's image check can fail. |
+| `KB_SEED=123456789 make agent-call` | Repeats a run's exact model (and so serial). The seed is printed and shown in the report. |
+| `KB_MODEL=FHRC28 make agent-call` | Pins the model, and so its serial. Any of the four models works here, but each has its own image store, and the image in [smoke.yaml](Assistants/Etnyre/smoke.yaml) is confirmed only in FHRC28's and FHRC36's, so a VHRS model's image check can fail. |
 
 The live test skips if the LiveKit credentials are missing, and fails with a clear message if another setting is missing or `SMS_TEST_PHONE` is the caller's own number.
 
@@ -61,7 +61,7 @@ There are two: **nonprod** (the default) and **prod**. A run's settings come fro
 
 | Where | What |
 |---|---|
-| [test_data/assistants.json](test_data/assistants.json) (committed) | The product page (`APP_BASE_URL`, `ORG_SLUG`, `PRODUCT_SLUG`), agent name, test caller and serials of each assistant, per environment. See [Assistants](#assistants). |
+| `Assistants/<name>/settings.json` (committed) | The product page (`APP_BASE_URL`, `ORG_SLUG`, `PRODUCT_SLUG`), agent name, test caller and serials of each assistant, per environment. See [Assistants](#assistants). |
 | `.env` locally, repository secrets in CI | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `SMS_TEST_PHONE` and `OPENAI_API_KEY`. This repository is public, so these never go in the JSON. The call itself joins through the product page and needs no LiveKit key; the keys are for reading the agent's logs. |
 
 Nonprod setting names have no prefix; prod's start with `PROD_` in `.env`:
@@ -74,7 +74,7 @@ PROD_OPENAI_API_KEY=…           # prod OpenAI judge
 ```
 
 - **Pick the environment:** `QA_ENV=prod make smoke` locally. In CI, use the **environment** list under Actions → **qa** → **Run workflow**.
-- **Override for one run:** set the unprefixed name, for example `AGENT_NAME=… make kb`.
+- **Override for one run:** set the unprefixed name, for example `AGENT_NAME=… make agent-call`.
 
 A prod run only ever reads `PROD_` settings and the assistant's `prod` block, so anything blank stays missing. It never falls back to nonprod's value. `KB_SEED` and `KB_MODEL` apply to both.
 
@@ -83,36 +83,47 @@ A prod run only ever reads `PROD_` settings and the assistant's `prod` block, so
 
 ## Assistants
 
-[test_data/assistants.json](test_data/assistants.json) has one entry per assistant, with a block for each environment it can be tested in:
+Each assistant is a folder in [Assistants/](Assistants/) with two files. All the code is shared, in [Utilities/](Utilities/).
+
+| File | What it holds |
+|---|---|
+| `settings.json` | The models, and per environment the agent name, product page, test caller and one serial per model |
+| `smoke.yaml` | The question, the expected steps, the collection keywords and the image |
 
 ```json
 {
-  "enterprises-product-support-assistant": {
-    "nonprod": { "AGENT_NAME": "thinknetic-agents-nonprod", "PRODUCT_SLUG": "chip-spreader", "…": "…" }
-  }
+  "models": { "FHRC28": "fixed", "VHRS28": "variable", "…": "…" },
+  "random_models": ["FHRC28", "FHRC36"],
+  "nonprod": { "AGENT_NAME": "thinknetic-agents-nonprod", "PRODUCT_SLUG": "chip-spreader", "SERIAL_FHRC28": "K7174", "…": "…" }
 }
 ```
 
-- **Pick the assistant:** the **assistant** list under Actions → **qa** → **Run workflow**, or `QA_ASSISTANT=<entry> make smoke` locally. Without one, as on a PR, push or scheduled run, the first entry is used.
-- **Change a value:** edit the JSON and commit it. LiveKit credentials remain in `.env` or CI secrets.
-- **Add an assistant:** add its entry to the JSON, and its name to the `assistant` list in [smoke.yml](.github/workflows/smoke.yml). GitHub can't fill that list from a file, so `make unit` fails if the two differ.
-- **Run on prod:** add a `"prod"` block to the entry. There is none yet, so a prod run stops at `make check-env`.
+- **`models`:** each model, with the word that names it when the agent lists several products ("Option 1, Variable Hopper…"). Use `""` if there is none.
+- **`random_models`:** the models a run picks from. Leave it out to use them all. `KB_MODEL` can still pin any model.
+- **Pick the assistant:** the **assistant** list under Actions → **qa** → **Run workflow**, or `QA_ASSISTANT=Etnyre make smoke` locally. Without one, as on a PR, push or scheduled run, it is `DEFAULT_ASSISTANT` in [settings.py](Utilities/settings.py).
+- **Run on prod:** add a `"prod"` block. Etnyre has none yet, so a prod run stops at `make check-env`.
 
-Every assistant is asked the same question, from [test_data/smoke.yaml](test_data/smoke.yaml), and needs a serial for each of the four models. An assistant for a different product would need its own question, keywords, image and models, which the suite doesn't support yet.
+**To add an assistant** that also works through a product page and a serial number:
+
+1. Copy `Assistants/Etnyre/` to `Assistants/<Name>/` and edit `settings.json` and `smoke.yaml`. Its `tests/` folder is optional: keep only checks of that assistant's own data.
+2. Add `<Name>` to the `assistant` list in [smoke.yml](.github/workflows/smoke.yml). GitHub can't fill that list from a folder, so `make setup-checks` fails if the two differ.
+3. Run `make setup-checks`. It checks every assistant's files without a call.
+
+Every assistant goes through the same seventeen checkpoints. One without a serial, text or callback would need a code change.
 
 ## The live call
 
-Each run picks one of the two fixed-hopper models, FHRC28 or FHRC36, at random, and starts the call with that model's serial from [test_data/assistants.json](test_data/assistants.json). Whichever model it is, the caller asks the same question from [test_data/smoke.yaml](test_data/smoke.yaml), and OpenAI judges the answer against its ordered expected steps. The collection keywords only help the caller know when to stop. The caller then asks to see the one image named in that file, the same on every call. Every call follows the same seventeen steps, and each one is a timed checkpoint in the report:
+For Etnyre, each run picks one of the two fixed-hopper models, FHRC28 or FHRC36, at random, and starts the call with that model's serial from [settings.json](Assistants/Etnyre/settings.json). Whichever model it is, the caller asks the same question from [smoke.yaml](Assistants/Etnyre/smoke.yaml), and OpenAI judges the answer against its ordered expected steps. The collection keywords only help the caller know when to stop. The caller then asks to see the one image named in that file, the same on every call. Every call follows the same seventeen steps, and each one is a timed checkpoint in the report:
 
 | # | Checkpoint | What happens |
 |---|---|---|
 | 1 | `call_started` | The test gets a session from the product page's backend, as a visitor does, and joins its fresh room. The backend dispatches the agent. The agent must join within 15 s. |
 | 2 | `greeted` | The agent greets the caller. Serial look-up, read-back and the agent's "last time…" recap are all handled. |
-| 3 | `question_asked` | The test caller asks the question from `test_data/smoke.yaml`. |
+| 3 | `question_asked` | The test caller asks the question from `smoke.yaml`. |
 | 4 | `answer_received` | The agent answers. It gives one step per turn, so the caller declines the offer to text the steps, declines the offer to put them on screen, asks for the complete procedure including cautions, and says "done, what's next?" after each step. Collection stops when the configured keywords have been mentioned, or at the turn limit; this is not the pass/fail verdict. "Let me check" holding turns are ignored. |
 | 5 | `answer_valid` | OpenAI evaluates whether the combined answer accurately covers every ordered step from `expected_steps`; equivalent wording is accepted. |
 | 6 | `image_triggered` | While the agent explains the steps, two things must happen, or the check fails (it is never skipped): its image tool searches its image store and pushes a picture to the caller's screen (`pushing_images` in its logs), and the test caller's screen receives it (the agent's `display_images` call). If the store has no picture for the topic, that is a failure, with the searches from the logs as the reason. |
-| 7 | `image_requested` | The caller asks for the image in test_data/smoke.yaml by its description, e.g. *Can you share a picture of the "Operator control panel or console"?*, and says yes if the agent asks to confirm. Two things must happen, or the check fails: **the image tool call** - within 40 s the `share_images` tool runs (`image_requested query=…`) and settles as shared (`image_request_settled status=shared`, or `discarded` when that picture was just shared), with the requested image as the one it shared (`image_outcome_noted … description=…`, matched on the description); and **the image received** - the test caller's screen gets that image (matched on its description). Another image, `not_found`, `failed`, no tool call, or no image on the screen fails, with the reason. |
+| 7 | `image_requested` | The caller asks for the image in the assistant's smoke.yaml by its description, e.g. *Can you share a picture of the "Operator control panel or console"?*, and says yes if the agent asks to confirm. Two things must happen, or the check fails: **the image tool call** - within 40 s the `share_images` tool runs (`image_requested query=…`) and settles as shared (`image_request_settled status=shared`, or `discarded` when that picture was just shared), with the requested image as the one it shared (`image_outcome_noted … description=…`, matched on the description); and **the image received** - the test caller's screen gets that image (matched on its description). Another image, `not_found`, `failed`, no tool call, or no image on the screen fails, with the reason. |
 | 8 | `text_asked` | The caller asks for the same steps by text. The agent offers the caller's own number; the caller refuses it, gives `SMS_TEST_PHONE` (a different number) and confirms the read-back. The agent must answer the request. |
 | 9 | `text_triggered` | Checked from the agent's own logs (`lk agent logs`, followed for the whole call) **before the call moves on to thanks and the rating**. They must show the agent sent a text (`sending_text to=… message='…'`) to the `SMS_TEST_PHONE` number, not to the caller's. A refused delivery (for example a landline) never fails this. |
 | 10 | `callback_asked` | The caller asks for a call back. The caller gives their own number (not the text number) as the callback number, and confirms it if asked. The agent must answer the request. |
@@ -128,11 +139,11 @@ Each run picks one of the two fixed-hopper models, FHRC28 or FHRC36, at random, 
 
 A failed call is retried once in a fresh room. The report shows that a retry happened and includes both transcripts.
 
-**How the answer is checked.** OpenAI `gpt-4o-mini` judges the spoken answer and texted steps against the question and ordered `expected_steps` in `test_data/smoke.yaml`. It accepts equivalent wording and fails omitted, out-of-order, contradicted or materially misstated steps. Its verdict and brief explanation are saved in the report. An API error fails that evaluation; it never falls back to keyword matching. The `keywords` list remains only as a stopping heuristic while collecting the spoken answer. Offline tests mock the OpenAI API and make no network calls.
+**How the answer is checked.** OpenAI `gpt-4o-mini` judges the spoken answer and texted steps against the question and ordered `expected_steps` in `smoke.yaml`. It accepts equivalent wording and fails omitted, out-of-order, contradicted or materially misstated steps. Its verdict and brief explanation are saved in the report. An API error fails that evaluation; it never falls back to keyword matching. The `keywords` list remains only as a stopping heuristic while collecting the spoken answer. Offline tests mock the OpenAI API and make no network calls.
 
 ## The question, answer rubric, keywords and serials
 
-[test_data/smoke.yaml](test_data/smoke.yaml) holds the question, ordered expected answer steps, collection keywords and image:
+[smoke.yaml](Assistants/Etnyre/smoke.yaml) holds the question, ordered expected answer steps, collection keywords and image:
 
 ```yaml
 question: I've finished my walk-around checks. Can you take me through starting the engine from the operator control panel, in the right order?
@@ -151,7 +162,7 @@ keywords:           # collection stopping heuristic only; not the pass/fail verd
 image: Operator control panel or console   # the one picture every call asks to see
 ```
 
-The serials, one per model, are the `SERIAL_<model>` settings in [test_data/assistants.json](test_data/assistants.json):
+The serials, one per model, are the `SERIAL_<model>` settings in [settings.json](Assistants/Etnyre/settings.json):
 
 | Model | Serial | Machine |
 |---|---|---|
@@ -180,7 +191,7 @@ Every run checks both files first. It fails before the call, naming every proble
   - run time (IST), duration, branch and commit
   - the machine model and serial used
   - on failure, **Reference for what failed**: the LiveKit room ID (`RM_…`) and room name of every failed call. Search for these in LiveKit Cloud or the agent logs.
-- **What was checked.** The phone-call check. The unit checks are not in this report.
+- **What was checked.** The phone-call check. The setup checks are not in this report.
 - **The phone-call check.**
   - The question and ordered expected answer steps.
   - For each attempt: **Call reference** (LiveKit room ID, room name, start time, agent participant), then **Question asked** (exactly as said on the call) and **Answer received** (the agent's answer turns, in order).
@@ -214,19 +225,19 @@ To test a feature branch without opening a PR, run the workflow by hand and pick
 
 | Suite | What it runs |
 |---|---|
-| `smoke` | Unit checks, then the live call. A unit failure stops it before the call. |
-| `unit` | Unit checks only (offline). |
-| `live` | The live call only. |
+| `smoke` | Setup checks, then the live call. A failed setup check stops it before the call. |
+| `setup-checks` | Setup checks only (offline). |
+| `agent-call` | The live call only. |
 
 A manual run can also set the seed or the model. GitHub only runs scheduled workflows from the default branch, so the daily run needs `develop` to be the default branch. Before the live call, `make check-env` fails the run if a setting the call needs is missing. Runs on the same environment wait for each other; different environments can run at the same time.
 
 - It starts from a clean slate: no restored caches and old reports removed.
 - Every stage in the chosen suite must pass. Stages outside it show as "not in suite".
-- Every run that makes a live call (`smoke`, `live`) builds the report, pass or fail:
-  - **GitHub Pages** holds the latest call run on `develop` or `develop-phase1_basic`, from whichever environment and branch ran last; the report names the environment. The link is in the publish job's summary. Runs on a PR or another branch, and `unit` runs, never replace it. The publishing branches are listed in the workflow's "Plan the suite" step.
+- Every run that makes a live call (`smoke`, `agent-call`) builds the report, pass or fail:
+  - **GitHub Pages** holds the latest call run on `develop` or `develop-phase1_basic`, from whichever environment and branch ran last; the report names the environment. The link is in the publish job's summary. Runs on a PR or another branch, and `setup-checks` runs, never replace it. The publishing branches are listed in the workflow's "Plan the suite" step.
   - **The `<environment>-<suite>-report-<n>` artifact** keeps every run.
   - **The QA summary** of every call run, a PR's included, has an **Open the report** link that opens that run's report in the browser (GitHub sign-in needed).
-- The unit checks are not in that report. They go to `report-internal/index.html`, kept as the separate `<environment>-internal-unit-checks-<n>` artifact and never published to Pages.
+- The setup checks are not in any report; see their step's log. The call and worker logs (`report-internal/`) are kept as the separate `<environment>-internal-logs-<n>` artifact and never published to Pages.
 - One-time setup:
   - The settings, as repository secrets: see [Settings in CI](#settings-in-ci).
   - Settings → Pages → Source = **GitHub Actions**.
@@ -243,28 +254,29 @@ CI reads the settings below from repository secrets (Settings → Secrets and va
 | Number that receives the test text | `SMS_TEST_PHONE` | `PROD_SMS_TEST_PHONE` |
 | OpenAI judge | `OPENAI_API_KEY` | `PROD_OPENAI_API_KEY` |
 
-The repository already has nonprod's LiveKit and SMS secrets. Add the OpenAI key as a repository secret. Everything else comes from [test_data/assistants.json](test_data/assistants.json); repository variables are not read.
+The repository already has nonprod's LiveKit and SMS secrets. Add the OpenAI key as a repository secret. Everything else comes from [settings.json](Assistants/Etnyre/settings.json); repository variables are not read.
 
 ## Layout
 
 ```
 pyproject.toml, uv.lock               the Python project and its pinned dependencies
 main.py                               single top-level entrypoint; starts the full smoke workflow
-Utilities/
+conftest.py                           loads the settings before any test; the caller fixture
+Utilities/                            shared by every assistant
+  call_flow.py                        the seventeen-checkpoint live call
+  livekit.py                          the product page's session, LiveKit room, turn reading
+  dialogue.py                         what the agent and caller say, and which reply goes with which turn
+  config.py                           loads the assistant's inputs and picks the model and serial
   settings.py                         QA_ENV, assistant selection, .env/CI settings; make check-env
   tools.py                            the agent's own logs (lk agent logs): texts, callback task, images, call log
   keyword_validator.py                keyword-based answer-collection stopping heuristic
   llm_judge.py                        OpenAI semantic answer evaluation
-  html_report.py                      report/index.html and report-internal/index.html; make report
+  html_report.py                      report/index.html, the live call only; make report
   helpers.py                          shared helpers: phone numbers, waiting, text and time
-Assistants/Etnyre/
-  main.py                             the seventeen-checkpoint live call
-  config.py                           loads smoke inputs and selects the model and serial
-  dialogue.py                         what the agent and caller say, and which reply goes with which turn
-  livekit.py                          the product page's session, LiveKit room, turn reading
-test_data/assistants.json             each assistant's agent, product, test caller and serials
-test_data/smoke.yaml                  the question, its keywords and the image
-tests/conftest.py                     loads the settings; the product and caller fixtures
-tests/unit/                           offline tests, one file per module (make unit)
-tests/live/test_kb_call.py            the live call (make kb)
+  tests/agent_call/test_kb_call.py    the live call, for whichever assistant is picked (make agent-call)
+  tests/setup_checks/                 offline checks of the shared code and every assistant's files (make setup-checks)
+Assistants/Etnyre/                    everything that is Etnyre's own
+  settings.json                       its models, agent, product page, test caller and serials
+  smoke.yaml                          its question, expected steps, keywords and image
+  tests/                              offline checks of its own data (make setup-checks)
 ```

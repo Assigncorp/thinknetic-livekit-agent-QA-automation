@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from Assistants.Etnyre import dialogue
-from Assistants.Etnyre.dialogue import REPLY_LIMIT, first_fit
+from Utilities import dialogue
+from Utilities.dialogue import REPLY_LIMIT, first_fit
 
-pytestmark = pytest.mark.offline
+pytestmark = pytest.mark.setup_checks
 
 SMS, CALLER = "6025550199", "4805550142"
 
@@ -25,14 +25,15 @@ def test_only_a_short_let_me_check_is_a_holding_turn():
     ("That matches a few products. Option 1, Variable Hopper. Option 2, Fixed Hopper.", "pick product", False),
 ])
 def test_intake_answers_the_agent_and_asks_once_it_is_ready(turn, tag, asked):
-    rule = first_fit(dialogue.intake_rules(turn, "How do I start it?", "K7174", "FHRC28"), turn)
+    rule = first_fit(dialogue.intake_rules(turn, "How do I start it?", "K7174", "fixed"), turn)
     assert rule.tag == tag
     assert (rule.result is not None) == asked
 
 
 def test_the_caller_picks_the_option_for_its_model():
     turn = "Option 1, Variable Hopper. Option 2, Fixed Hopper."
-    assert (dialogue.pick_option(turn, "FHRC28"), dialogue.pick_option(turn, "VHRS28")) == ("Option 2.", "Option 1.")
+    assert (dialogue.pick_option(turn, "fixed"), dialogue.pick_option(turn, "variable")) == ("Option 2.", "Option 1.")
+    assert dialogue.pick_option(turn, "") == "Option 1."  # an assistant whose models have no such word
 
 
 @pytest.mark.parametrize(("turn", "tag"), [

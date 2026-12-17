@@ -12,11 +12,11 @@ from types import SimpleNamespace
 import pytest
 from livekit import api
 
-from Assistants.Etnyre import config
-from Assistants.Etnyre.livekit import Call, SessionError, page_session
-from Assistants.Etnyre.main import run_attempt
+from Utilities import config
+from Utilities.livekit import Call, SessionError, page_session
+from Utilities.call_flow import run_attempt
 
-pytestmark = pytest.mark.offline
+pytestmark = pytest.mark.setup_checks
 
 
 def _speaking_call() -> Call:

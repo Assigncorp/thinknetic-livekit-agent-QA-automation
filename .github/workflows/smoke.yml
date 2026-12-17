@@ -1,15 +1,15 @@
-# The agent QA workflow: unit checks and the live LiveKit KB-steps call,
+# The agent QA workflow: setup checks and the live LiveKit KB-steps call,
 # with a published HTML report on every run that makes a call, pass or fail. The published
-# report (report/) is the phone-call check only; the unit checks go to report-internal/,
-# which is kept as a separate artifact and never published to Pages.
+# report (report/) is the phone-call check only; the setup checks' result is in their
+# step's log. The call and worker logs (report-internal/) are a separate artifact, never published.
 #
-# Environments: every run targets one - NONPROD (the default) or PROD - and one assistant, an entry
-# of test_data/assistants.json (the default is the first). That file holds the agent, product, test
+# Environments: every run targets one - NONPROD (the default) or PROD - and one assistant, a folder
+# in Assistants/ (the default is Etnyre). Its settings.json holds the agent, product page, test
 # caller and serials. CI reads the LiveKit credentials, SMS_TEST_PHONE and OpenAI key from repository
 # secrets (Settings > Secrets and variables > Actions), and writes no .env file. NONPROD's names have
 # no prefix (LIVEKIT_URL, ...); PROD's start with PROD_ (PROD_LIVEKIT_URL, ...). Secrets are never printed.
-# To add an assistant: add its entry to the JSON and its name to the "assistant" list below. GitHub
-# cannot fill the list from a file; the unit checks fail if the two differ.
+# To add an assistant: add its folder to Assistants/ and its name to the "assistant" list below. GitHub
+# cannot fill the list from a file; the setup checks fail if the two differ.
 # GitHub Pages must be enabled with Source = "GitHub Actions" (Settings > Pages).
 #
 # Branches: every branch merges into develop by pull request, and develop into master. develop is
@@ -25,9 +25,9 @@
 #               scheduled workflows from the repository's default branch, so develop must be
 #               the default branch (Settings > General) for this to run.
 #   manual    - Actions tab > qa > Run workflow, pick the branch, the environment, the assistant and the suite:
-#                 smoke     unit checks + live call (the same as the scheduled run)
-#                 unit      unit checks only (offline)
-#                 live      live call only
+#                 smoke         setup checks + live call (the same as the scheduled run)
+#                 setup-checks  setup checks only (offline)
+#                 agent-call    live call only
 #
 # Every stage in the suite must pass; a failed stage shows red and fails the run.
 name: qa
@@ -52,24 +52,24 @@ on:
           - NONPROD
           - PROD
       assistant:
-        description: "Assistant to call (its entry in test_data/assistants.json)"
+        description: "Assistant to call (its folder in Assistants/)"
         type: choice
-        default: enterprises-product-support-assistant
+        default: Etnyre
         options:
-          - enterprises-product-support-assistant
+          - Etnyre
       suite:
         description: "Test type to run"
         type: choice
         default: smoke
         options:
           - smoke
-          - unit
-          - live
+          - setup-checks
+          - agent-call
       kb_seed:
         description: "KB_SEED - reproduce a run's model (blank = random)"
         required: false
       kb_model:
-        description: "KB_MODEL - pin the model, and so its serial from test_data/assistants.json: VHRS28, FHRC28, VHRS36 or FHRC36 (blank = FHRC28 or FHRC36 at random)"
+        description: "KB_MODEL - pin the model, and so its serial, from the assistant's settings.json. Etnyre: FHRC28, FHRC36, VHRS28, VHRS36 (blank = at random)"
         required: false
 
 # One run at a time per environment: the live call uses that environment's shared agent.
@@ -97,7 +97,7 @@ jobs:
       # names: none for NONPROD, PROD_ for PROD (settings.setting_name).
       QA_ENV: ${{ inputs.environment || 'NONPROD' }}
       QA_PREFIX: ${{ inputs.environment == 'PROD' && 'PROD_' || '' }}
-      # Blank on a PR, push or schedule: the first entry of test_data/assistants.json.
+      # Blank on a PR, push or schedule: settings.DEFAULT_ASSISTANT.
       QA_ASSISTANT: ${{ inputs.assistant }}
       KB_SEED: ${{ inputs.kb_seed }}
       KB_MODEL: ${{ inputs.kb_model }}
@@ -114,19 +114,19 @@ jobs:
         run: |
           suite="$SUITE"
           case "$suite" in
-            smoke) unit=true;  kb=true ;;
-            unit)  unit=true;  kb=false ;;
-            live)  unit=false; kb=true ;;
+            smoke)        checks=true;  call=true ;;
+            setup-checks) checks=true;  call=false ;;
+            agent-call)   checks=false; call=true ;;
             *) echo "::error::unknown suite '$suite'"; exit 1 ;;
           esac
           # The branches whose call runs publish to Pages. A PR's ref is refs/pull/..., so a PR
           # never publishes. Each branch must also be allowed by the github-pages environment.
           case "$GITHUB_REF" in
-            refs/heads/develop|refs/heads/develop-phase1_basic) publish=$kb ;;
+            refs/heads/develop|refs/heads/develop-phase1_basic) publish=$call ;;
             *) publish=false ;;
           esac
-          { echo "suite=$suite"; echo "unit=$unit"; echo "kb=$kb"; echo "publish=$publish"; } >> "$GITHUB_OUTPUT"
-          echo "suite=$suite unit=$unit kb=$kb publish=$publish"
+          { echo "suite=$suite"; echo "checks=$checks"; echo "call=$call"; echo "publish=$publish"; } >> "$GITHUB_OUTPUT"
+          echo "suite=$suite checks=$checks call=$call publish=$publish"
 
       - name: Start the clock
         run: echo "SMOKE_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
@@ -143,10 +143,10 @@ jobs:
 
       # Each setting from the secret named QA_PREFIX + the setting (for NONPROD, the existing LIVEKIT_URL,
       # LIVEKIT_API_KEY, LIVEKIT_API_SECRET, SMS_TEST_PHONE and OPENAI_API_KEY secrets). The rest are in
-      # test_data/assistants.json. No .env file: the values go to the later steps of this job only, and
+      # the assistant's settings.json. No .env file: the values go to the later steps of this job only, and
       # stay masked. A blank one is left unset, so the settings check below names it.
       - name: Read the environment's settings (secrets)
-        if: steps.plan.outputs.kb == 'true'
+        if: steps.plan.outputs.call == 'true'
         env:
           LIVEKIT_URL:        ${{ secrets[format('{0}LIVEKIT_URL', env.QA_PREFIX)] }}
           LIVEKIT_API_KEY:    ${{ secrets[format('{0}LIVEKIT_API_KEY', env.QA_PREFIX)] }}
@@ -168,13 +168,13 @@ jobs:
       # Without these the live test skips instead of failing, which would look like a pass.
       - name: Check the environment's settings
         id: envcheck
-        if: steps.plan.outputs.kb == 'true'
+        if: steps.plan.outputs.call == 'true'
         run: make check-env
 
       # The agent runs on LiveKit Cloud; the live call reads its worker logs with `lk agent logs`.
       - name: Install the LiveKit CLI
         id: lkcli
-        if: steps.plan.outputs.kb == 'true'
+        if: steps.plan.outputs.call == 'true'
         env:
           # One fixed release, checked against its SHA-256. To upgrade, change both: the checksum is
           # in checksums.txt on https://github.com/livekit/livekit-cli/releases.
@@ -189,20 +189,20 @@ jobs:
           lk --version
 
       # Each stage fails red on its own, and the job with it. `!cancelled()` lets the report
-      # steps after them still run, so every result is reported. The unit checks are offline:
+      # steps after them still run, so every result is reported. The setup checks are offline:
       # they run even when a setting is missing, so the verdict never blames them for it.
-      - name: Unit checks (test_data/smoke.yaml, keyword check, log parsing)
-        id: unit
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.plan.outputs.unit == 'true' }}
-        run: make unit
+      - name: Setup checks (each assistant's data, keyword check, log parsing)
+        id: setup_checks
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.plan.outputs.checks == 'true' }}
+        run: make setup-checks
 
       - name: LiveKit KB-steps call
-        id: kb
+        id: agent_call
         if: >-
           ${{ !cancelled() && steps.install.outcome == 'success' && steps.lkcli.outcome == 'success'
-              && steps.envcheck.outcome == 'success' && steps.plan.outputs.kb == 'true'
-              && (steps.plan.outputs.unit != 'true' || steps.unit.outcome == 'success') }}
-        run: make kb
+              && steps.envcheck.outcome == 'success' && steps.plan.outputs.call == 'true'
+              && (steps.plan.outputs.checks != 'true' || steps.setup_checks.outcome == 'success') }}
+        run: make agent-call
 
       - name: Build the HTML report
         if: always()
@@ -211,7 +211,7 @@ jobs:
       # The report page on its own, not zipped, so the QA summary's link opens it in the browser.
       # An unzipped upload takes one file and is named after it, so the page gets this run's name.
       - name: Name the report page for this run
-        if: always() && steps.plan.outputs.kb == 'true'
+        if: always() && steps.plan.outputs.call == 'true'
         run: |
           if [ -f report/index.html ]; then
             cp report/index.html "$RUNNER_TEMP/$QA_ENV-${{ steps.plan.outputs.suite }}-report-${{ github.run_number }}.html"
@@ -219,7 +219,7 @@ jobs:
 
       - name: Upload the report page for the QA summary link
         id: report_page
-        if: always() && steps.plan.outputs.kb == 'true'
+        if: always() && steps.plan.outputs.call == 'true'
         uses: actions/upload-artifact@v7
         with:
           path: ${{ runner.temp }}/${{ env.QA_ENV }}-${{ steps.plan.outputs.suite }}-report-${{ github.run_number }}.html
@@ -227,23 +227,23 @@ jobs:
           if-no-files-found: warn
 
       - name: Keep this run's report as an artifact
-        if: always() && steps.plan.outputs.kb == 'true'
+        if: always() && steps.plan.outputs.call == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.QA_ENV }}-${{ steps.plan.outputs.suite }}-report-${{ github.run_number }}
           path: report/
           if-no-files-found: warn
 
-      - name: Keep the internal unit-check report (not published)
-        id: unit_artifact
-        if: always()
+      - name: Keep the call and worker logs (not published)
+        id: logs_artifact
+        if: always() && steps.plan.outputs.call == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.QA_ENV }}-internal-unit-checks-${{ github.run_number }}
+          name: ${{ env.QA_ENV }}-internal-logs-${{ github.run_number }}
           path: report-internal/
           if-no-files-found: warn
 
-      # Only a publishing branch's runs with a live call publish, so a unit-only run never
+      # Only a publishing branch's runs with a live call publish, so a setup-checks-only run never
       # replaces the latest call report on Pages with an empty one.
       - name: Stage the report for GitHub Pages
         if: always() && steps.plan.outputs.publish == 'true'
@@ -256,16 +256,16 @@ jobs:
         if: always()
         env:
           REPORT_URL: ${{ steps.report_page.outputs.artifact-url }}
-          UNIT_URL: ${{ steps.unit_artifact.outputs.artifact-url }}
+          LOGS_URL: ${{ steps.logs_artifact.outputs.artifact-url }}
         run: |
-          echo "suite=${{ steps.plan.outputs.suite }} unit=${{ steps.unit.outcome }} kb=${{ steps.kb.outcome }}"
+          echo "suite=${{ steps.plan.outputs.suite }} setup-checks=${{ steps.setup_checks.outcome }} agent-call=${{ steps.agent_call.outcome }}"
           {
             echo "## QA run: ${{ steps.plan.outputs.suite }} on $QA_ENV${QA_ASSISTANT:+ - $QA_ASSISTANT}"
             echo "| Stage | Result |"
             echo "|---|---|"
             echo "| Environment settings | ${{ steps.envcheck.outcome || 'not in suite' }} |"
-            echo "| Unit checks | ${{ steps.unit.outcome || 'not in suite' }} |"
-            echo "| LiveKit KB-steps call | ${{ steps.kb.outcome || 'not in suite' }} |"
+            echo "| Setup checks | ${{ steps.setup_checks.outcome || 'not in suite' }} |"
+            echo "| LiveKit KB-steps call | ${{ steps.agent_call.outcome || 'not in suite' }} |"
             echo ""
             # This run's own report, whatever the branch (needs a GitHub sign-in). A publishing
             # run's Pages link is in the publish job's summary.
@@ -273,17 +273,17 @@ jobs:
               echo "### [Open the report]($REPORT_URL)"
               echo ""
             fi
-            if [ -n "$UNIT_URL" ]; then
-              echo "[Download the internal unit-check report]($UNIT_URL) (zip)"
+            if [ -n "$LOGS_URL" ]; then
+              echo "[Download the call and worker logs]($LOGS_URL) (zip)"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
           # Every planned stage must pass; each failed one is named as an error annotation on the run.
           status=0
           if [ "${{ steps.envcheck.outcome }}" = failure ]; then
             echo "::error title=$QA_ENV settings missing::see the 'Check the environment's settings' step log"; status=1; fi
-          if [ "${{ steps.plan.outputs.unit }}" = true ] && [ "${{ steps.unit.outcome }}" != success ]; then
-            echo "::error title=Unit checks failed::see the 'Unit checks' step log"; status=1; fi
-          if [ "${{ steps.plan.outputs.kb }}" = true ] && [ "${{ steps.kb.outcome }}" != success ]; then
+          if [ "${{ steps.plan.outputs.checks }}" = true ] && [ "${{ steps.setup_checks.outcome }}" != success ]; then
+            echo "::error title=Setup checks failed::see the 'Setup checks' step log"; status=1; fi
+          if [ "${{ steps.plan.outputs.call }}" = true ] && [ "${{ steps.agent_call.outcome }}" != success ]; then
             echo "::error title=LiveKit KB-steps call failed::see the report and the 'LiveKit KB-steps call' step log"; status=1; fi
           exit $status
 

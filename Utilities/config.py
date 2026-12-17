@@ -1,15 +1,14 @@
 """
 The live call's fixed inputs and how one run picks from them.
 
-test_data/smoke.yaml holds the one question every call asks, its ordered expected answer steps, the
-keywords used only while collecting the answer, and the one image every call asks to see. The serials, one per classification (machine model), are
-the assistant's SERIAL_<model> settings (test_data/assistants.json, loaded by settings.load). Each
-run picks FHRC28 or FHRC36 at random (the fixed-hopper models) and so that model's serial; the
-question and the image never change. The seed is logged so a run
-can be repeated:
+The assistant's smoke.yaml holds the one question every call asks, its ordered expected answer steps,
+the keywords used only while collecting the answer, and the one image every call asks to see. Its
+settings.json holds the models and one serial per model (SERIAL_<model>, loaded by settings.load).
+Each run picks one of its random_models, and so that model's serial; the question and the image
+never change. The seed is logged so a run can be repeated:
 
     KB_SEED=1234      reproduce a run's model
-    KB_MODEL=VHRS28   pin the model, any of the four (its serial is used)
+    KB_MODEL=VHRS28   pin the model, any of the assistant's (its serial is used)
 """
 
 from __future__ import annotations
@@ -25,9 +24,6 @@ import yaml
 from Utilities import settings
 from Utilities.helpers import digits, last10
 from Utilities.keyword_validator import Keyword
-from Utilities.settings import MODELS
-
-SMOKE_MODELS = ("FHRC28", "FHRC36")  # the fixed-hopper models; KB_MODEL can still pin a variable one
 
 
 class ConfigError(ValueError):
@@ -44,8 +40,9 @@ class Config:
 
 
 def _read_serials(problems: list[str]) -> dict[str, str]:
-    serials = {m: serial for m in MODELS if (serial := os.getenv(f"SERIAL_{m}", "").strip().upper())}
-    if missing := [f"SERIAL_{m}" for m in MODELS if m not in serials]:
+    models = settings.models()
+    serials = {m: serial for m in models if (serial := os.getenv(f"SERIAL_{m}", "").strip().upper())}
+    if missing := [f"SERIAL_{m}" for m in models if m not in serials]:
         problems.append(f"no serial for {', '.join(missing)}; each model needs one")
     first_with: dict[str, str] = {}  # serial -> the first model that has it
     for model, serial in serials.items():
@@ -90,9 +87,10 @@ def _read_text(value: Any, problem: str, problems: list[str]) -> str:
     return ""
 
 
-def load(path: Path = settings.SMOKE_INPUTS) -> Config:
-    """test_data/smoke.yaml and the assistant's serials, checked. Raises ConfigError naming every problem at once, so a typo stops
-    the run before a call is placed."""
+def load(path: Path | None = None) -> Config:
+    """The assistant's smoke.yaml and serials, checked. Raises ConfigError naming every problem at once,
+    so a typo stops the run before a call is placed."""
+    path = path or settings.smoke_inputs()
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     data = data if isinstance(data, dict) else {}
     problems: list[str] = []
@@ -105,7 +103,7 @@ def load(path: Path = settings.SMOKE_INPUTS) -> Config:
                                   problems).split()),
     )
     if problems:
-        raise ConfigError(f"the call's inputs ({path.name}, {settings.ASSISTANTS.name}) are not valid:\n  " + "\n  ".join(problems))
+        raise ConfigError(f"the call's inputs of {settings.assistant()} ({path.name}, settings.json) are not valid:\n  " + "\n  ".join(problems))
     return config
 
 
@@ -119,11 +117,14 @@ class Selection:
     keywords: tuple[Keyword, ...]
     pinned: str  # "KB_MODEL" or ""
     image: str  # the description of the knowledge-base image the caller asks to see
+    option: str = ""  # the word that names the model when the agent lists several products
+    random_from: tuple[str, ...] = ()  # the models the pick was made from
 
     def as_dict(self) -> dict[str, Any]:
         return {
             "seed": self.seed,
             "pinned": self.pinned,
+            "randomFrom": list(self.random_from),
             "model": self.model,
             "serial": self.serial,
             "question": self.question,
@@ -139,15 +140,17 @@ def choose(seed: int | None = None, config: Config | None = None) -> Selection:
     if seed is None:
         seed = int(os.getenv("KB_SEED") or random.SystemRandom().randrange(1, 10**9))
     pin = os.getenv("KB_MODEL", "").strip().upper()
+    picks = tuple(settings.random_models())
     if pin:
         if pin not in config.serials:
-            raise LookupError(f"KB_MODEL={pin!r} is not one of {', '.join(MODELS)}")
+            raise LookupError(f"KB_MODEL={pin!r} is not one of {', '.join(config.serials)}")
         model = pin
     else:
-        model = random.Random(seed).choice(SMOKE_MODELS)
+        model = random.Random(seed).choice(picks)
     return Selection(seed=seed, model=model, serial=config.serials[model], question=config.question,
                      expected_steps=config.expected_steps, keywords=config.keywords,
-                     pinned="KB_MODEL" if pin else "", image=config.image)
+                     pinned="KB_MODEL" if pin else "", image=config.image,
+                     option=settings.models()[model], random_from=picks)
 
 
 def sms_number_problem(sms_phone: str, caller_phone: str) -> str | None:

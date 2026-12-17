@@ -205,7 +205,7 @@ class Keyword:
 
     @classmethod
     def parse(cls, raw: Any) -> Keyword:
-        """A keyword from test_data/smoke.yaml: a plain word or phrase, or {term, synonyms}."""
+        """A keyword from an assistant's smoke.yaml: a plain word or phrase, or {term, synonyms}."""
         if isinstance(raw, Keyword):
             return raw
         term, synonyms = (raw.get("term"), raw.get("synonyms") or []) if isinstance(raw, dict) else (raw, [])

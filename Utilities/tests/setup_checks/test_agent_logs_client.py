@@ -7,10 +7,11 @@ from __future__ import annotations
 
 import pytest
 
+from Utilities.helpers import wait_until
 from Utilities.keyword_validator import validate
 from Utilities.tools import CallEvents, LogTail, render
 
-pytestmark = pytest.mark.offline
+pytestmark = pytest.mark.setup_checks
 
 BODY = "1. Jack the machine up.\n2. Disconnect the 50-pin connector.\nCAUTION: Do not crank engine with gate valve closed."
 
@@ -91,7 +92,9 @@ async def test_when_lk_fails_the_tail_says_why(tmp_path, monkeypatch):
 
     tail = LogTail("qa-kb-mine")
     await tail.start()
-    lines = await tail.finish(1)
+    # As long as it takes to exit: a busy machine can need more than a second to start it.
+    assert await wait_until(lambda: tail.ended_by_itself and tail.stderr and tail._proc.returncode is not None, 30)
+    lines = await tail.finish(0)
     why = tail.diagnosis()
     assert lines == []
     assert "--id CA_x streamed 0 line(s)" in why and "exit code 1" in why and "unauthorized" in why

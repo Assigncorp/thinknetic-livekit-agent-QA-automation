@@ -1,7 +1,7 @@
 # The live call's fixed inputs: the one question every call asks, its ordered expected answer steps,
-# keywords used only to stop collecting the answer, and the one image every call asks to see. This is the file to edit; no code change is
-# needed. The serials and the agent's settings are in assistants.json, next to this file.
-# Every assistant in that list is asked this same question.
+# keywords used only to stop collecting the answer, and the one image every call asks to see. This is
+# the file to edit; no code change is needed. The models, serials and the agent's settings are in
+# settings.json, next to this file.
 # Every run checks this file before the call and fails, naming each problem, if it is malformed.
 
 # Asked on every call, whichever serial is used. It is about the same picture the caller asks for

@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from Assistants.Etnyre.config import sms_number_problem
+from Utilities.config import sms_number_problem
 from Utilities.helpers import last10, mask, redact, wait_until
 
-pytestmark = pytest.mark.offline
+pytestmark = pytest.mark.setup_checks
 
 CALLER = "4805550142"
 SMS = "6025550199"

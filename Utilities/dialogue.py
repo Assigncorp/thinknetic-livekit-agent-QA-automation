@@ -155,10 +155,10 @@ def first_fit(rules: Iterable[Rule], turn: str, used: int = 0) -> Rule | None:
 _STILL_HERE = Rule(STILL_HERE, heard=(IDLE,))
 
 
-def intake_rules(turn: str, question: str, serial: str, model: str) -> tuple[Rule, ...]:
+def intake_rules(turn: str, question: str, serial: str, option: str) -> tuple[Rule, ...]:
     """Before the question: answer whatever the agent asks, then ask the question (the rules with a result)."""
     return (
-        Rule(pick_option(turn, model), "pick product", (MULTIPLE,)),
+        Rule(pick_option(turn, option), "pick product", (MULTIPLE,)),
         Rule(CONFIRM, "confirm", (READ_BACK,)),
         Rule("Something else, please. " + question, "question", (RECAP,), question=True,
              result="after the agent's recap of an earlier call"),
@@ -226,10 +226,10 @@ FEEDBACK_RULES = (
 )
 
 
-def pick_option(turn: str, model: str) -> str:
-    """'Option 1, Variable Hopper … Option 2, Fixed Hopper …' -> the option for this model."""
-    want = "variable" if model.startswith("V") else "fixed"
+def pick_option(turn: str, want: str) -> str:
+    """'Option 1, Variable Hopper … Option 2, Fixed Hopper …' -> the option with the model's word in it
+    (settings.json, "models"), or the first."""
     for num, desc in re.findall(r"option (\d+)[,:]?\s*([^.]*)", turn, re.IGNORECASE):
-        if want in desc.lower():
+        if want.lower() in desc.lower():
             return f"Option {num}."
     return "Option 1."

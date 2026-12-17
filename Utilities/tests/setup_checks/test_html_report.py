@@ -12,7 +12,7 @@ from Utilities.html_report import (
     render_tool_calls,
 )
 
-pytestmark = pytest.mark.offline
+pytestmark = pytest.mark.setup_checks
 
 
 def test_report_separates_requested_image_from_failed_automatic_display():

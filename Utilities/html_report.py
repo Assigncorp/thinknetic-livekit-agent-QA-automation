@@ -7,14 +7,8 @@ Reads whatever the run left in report/data/ and never fails because a part is
 missing (a call that did not run is shown as "Did not run" and fails the
 banner). Self-contained: inline CSS and JS, no network, readable on a phone.
 
-Two outputs:
-    report/index.html            for management: the live phone-call check only
-    report-internal/index.html   for engineers debugging: the offline unit checks.
-                                 Kept outside report/, which CI publishes.
-
-Inputs
-    report-internal/junit-unit.xml  question file + offline checks (pytest)
-    report/data/kb-smoke.json       the live KB-steps call (tests/live/test_kb_call.py)
+It shows the live call only, from report/data/kb-smoke.json (Utilities/tests/agent_call/test_kb_call.py).
+The setup checks are never in it: their result is the terminal's, or the CI step's.
 """
 
 from __future__ import annotations
@@ -24,12 +18,11 @@ import json
 import os
 import subprocess
 import sys
-import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from Utilities.helpers import mmss
-from Utilities.settings import CALL_RESULT, REPORT, REPORT_INTERNAL, ROOT
+from Utilities.settings import CALL_RESULT, REPORT, ROOT
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -62,34 +55,6 @@ def run_meta() -> dict:
         "startedAt": os.getenv("SMOKE_STARTED_AT", ""),
         "environment": os.getenv("QA_ENV") or "nonprod",
     }
-
-
-def unit_results() -> dict | None:
-    path = REPORT_INTERNAL / "junit-unit.xml"
-    if not path.exists():
-        return None
-    root = ET.parse(path).getroot()
-    suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
-    tests = failures = skipped = 0
-    cases: list[dict] = []
-    for s_ in suites:
-        for case in s_.iter("testcase"):
-            tests += 1
-            name = f"{case.get('classname', '').split('.')[-1]}::{case.get('name')}"
-            bad = case.find("failure")
-            if bad is None:
-                bad = case.find("error")
-            if case.find("skipped") is not None:
-                skipped += 1
-                status, detail = "skipped", ""
-            elif bad is not None:
-                failures += 1
-                status, detail = "failed", (bad.get("message") or "") + "\n" + (bad.text or "")
-            else:
-                status, detail = "passed", ""
-            cases.append({"name": name, "status": status, "seconds": float(case.get("time") or 0), "detail": detail.strip()})
-    return {"tests": tests, "failures": failures, "skipped": skipped, "cases": cases,
-            "passed": tests > 0 and failures == 0}
 
 
 def kb_results() -> dict | None:
@@ -508,9 +473,10 @@ def build() -> str:
                   for a in attempts)
         + '</div><h3>How the test machine was chosen</h3><div class="flow">'
         + node("Machine model (classification)", e(sel.get("model", "-")),
-               "pinned with KB_MODEL" if sel.get("pinned") else "picked at random: FHRC28 or FHRC36")
+               "pinned with KB_MODEL" if sel.get("pinned")
+               else "picked at random: " + e(" or ".join(sel.get("randomFrom") or ["-"])))
         + '<span class="arrow">&#10140;</span>'
-        + node("Serial number used", e(sel.get("serial", "-")), "test_data/assistants.json")
+        + node("Serial number used", e(sel.get("serial", "-")), "from the assistant's settings.json")
         + '</div></section>')
 
     overview = section("What was checked", ('<ol class="checks">'
@@ -569,7 +535,7 @@ def build() -> str:
                       'The verdict is the last attempt; every attempt is shown.</p>' if kb.get("retried") else "")
         call = (section("The phone-call check", (
                 f'<p><strong>Question asked:</strong> “{e(sel.get("question", ""))}”</p>'
-                f'<p class="muted">The static question of test_data/smoke.yaml · LLM evaluates the ordered steps above · '
+                f'<p class="muted">The fixed question of this assistant (smoke.yaml) · LLM evaluates the ordered steps above · '
                 f'seed <code>{e(str(sel.get("seed", "")))}</code></p>'
                 f'{retry_note}'))
                 + "".join(render_attempt(a, sel.get("question", ""), show_checks=i != len(attempts) - 1)
@@ -590,44 +556,11 @@ def build() -> str:
             f"<p class=muted>Generated {e(datetime.now(timezone.utc).astimezone(IST).strftime('%d %b %Y, %I:%M %p IST'))}</p>"))
 
 
-def build_internal() -> str:
-    """Engineer-facing page: the offline unit checks. Not for the management report."""
-    meta, unit = run_meta(), unit_results()
-    if unit:
-        rows = "".join(
-            f'<tr><td><code>{e(c["name"])}</code>'
-            + (f'<pre class="reason">{e(c["detail"][:1500])}</pre>' if c["detail"] else "")
-            + f'</td><td>{pill(c["status"] == "passed", "Pass", "Skipped" if c["status"] == "skipped" else "Fail")}</td>'
-            f'<td class="time">{c["seconds"]:.2f} s</td></tr>'
-            for c in sorted(unit["cases"], key=lambda c: c["status"] == "passed"))
-        body = (f'<section class="card"><h2>Unit checks {pill(unit["passed"])}</h2>'
-                f'<p class="muted">{unit["tests"]} run, {unit["failures"]} failed, {unit["skipped"]} skipped. '
-                'Offline: the static question file, mocked LLM-judge tests and reading the agent\'s logs. '
-                'Failures are listed first.</p>'
-                + table(["Test", "Result", "Time"], rows, cls="") + "</section>")
-    else:
-        body = '<section class="card"><h2>Unit checks</h2><p>Did not run.</p></section>'
-    logs = sorted(REPORT_INTERNAL.glob("*-log-attempt-*.txt"))
-    if logs:
-        body += ('<section class="card"><h2>Call and worker logs</h2><p class="muted">Per attempt: what the room delivered to '
-                 'the test caller, and the agent worker\'s own logs for that room (<code>lk agent logs</code>).</p><ul class=plain>'
-                 + "".join(f'<li><a href="{e(f.name)}">{e(f.name)}</a></li>' for f in logs) + "</ul></section>")
-    return page("LiveKit Smoke Test - internal", (
-            f'<section class="banner {"pass" if unit and unit["passed"] else "fail"}"><div class="big">'
-            f'{"PASS" if unit and unit["passed"] else "FAIL"}</div><div class="grow"><h1>Internal: unit checks</h1>'
-            f'<p>{e(meta["environment"].upper())} · branch {e(meta["branch"])} · commit {e(meta["commit"])}. Not part of the management report.</p></div></section>'
-            f"{body}"), extra_css="pre{white-space:pre-wrap;margin:6px 0 0}")
-
-
 def main() -> int:
     REPORT.mkdir(parents=True, exist_ok=True)
-    REPORT_INTERNAL.mkdir(parents=True, exist_ok=True)
     out = REPORT / "index.html"
     out.write_text(build(), encoding="utf-8")
     print(f"report -> {out.relative_to(ROOT)}")
-    internal = REPORT_INTERNAL / "index.html"
-    internal.write_text(build_internal(), encoding="utf-8")
-    print(f"internal report -> {internal.relative_to(ROOT)}")
     return 0
 
 

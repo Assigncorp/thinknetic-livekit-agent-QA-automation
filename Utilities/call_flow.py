@@ -1,6 +1,6 @@
 """
 The KB-steps smoke call: one live call to the deployed agent, seventeen timed checkpoints.
-It asks the one question of test_data/smoke.yaml and evaluates the answer with an LLM judge.
+It asks the one question of the assistant's smoke.yaml and evaluates the answer with an LLM judge.
 
     call_started  greeted  question_asked  answer_received  answer_valid  image_triggered
     image_requested  text_asked  text_triggered  callback_asked  callback_task_created  thanks_sent
@@ -27,10 +27,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from Assistants.Etnyre import dialogue
-from Assistants.Etnyre.config import Selection
-from Assistants.Etnyre.dialogue import Rule, asks, first_fit, is_holding, is_idle_check, says
-from Assistants.Etnyre.livekit import Call, SessionError, page_session
+from Utilities import dialogue
+from Utilities.config import Selection
+from Utilities.dialogue import Rule, asks, first_fit, is_holding, is_idle_check, says
+from Utilities.livekit import Call, SessionError, page_session
 from Utilities.helpers import counts_text, last10, mask, mmss, redact, wait_until
 from Utilities.keyword_validator import Keyword, validate
 from Utilities.llm_judge import Evaluation, LLMJudgeError, OpenAIError, evaluate
@@ -376,7 +376,7 @@ async def _intake(flow: _Flow, turn: str, selection: Selection) -> bool:
         if says(turn, dialogue.NOT_FOUND):
             flow.mark("question_asked", False, f"the agent could not find serial {selection.serial}")
             return False
-        rule = first_fit(dialogue.intake_rules(turn, selection.question, selection.serial, selection.model), turn)
+        rule = first_fit(dialogue.intake_rules(turn, selection.question, selection.serial, selection.option), turn)
         if rule is not None:
             if rule.tag == "serial" and (nxt := await flow.turn(QUIET_S)) is not None:
                 # The agent looks the metadata serial up by itself right after the

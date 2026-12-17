@@ -1,12 +1,13 @@
-"""The live call's inputs - test_data/smoke.yaml and the assistant's serials - and how a run picks from it. Offline."""
+"""The live call's inputs - an assistant's smoke.yaml and serials - and how a run picks from it. Offline."""
 
 from __future__ import annotations
 
 import pytest
 
-from Assistants.Etnyre import config as smoke_inputs
+from Utilities import config as smoke_inputs
+from Utilities import settings
 
-pytestmark = pytest.mark.offline
+pytestmark = pytest.mark.setup_checks
 
 
 @pytest.fixture(autouse=True)
@@ -31,7 +32,7 @@ REST = ("question: How do I start it?\nexpected_steps:\n  - Put the Park/Drive s
 
 def test_the_committed_file_is_valid():
     config = smoke_inputs.load()
-    assert set(config.serials) == set(smoke_inputs.MODELS)
+    assert set(config.serials) == set(settings.models())
     assert len(set(config.serials.values())) == 4
     assert config.question.strip()
     assert config.expected_steps == EXPECTED
@@ -97,18 +98,18 @@ def test_every_problem_is_reported_at_once(tmp_path, monkeypatch):
         assert part in text
 
 
-def test_a_run_uses_a_fixed_hopper_model_and_its_serial():
+def test_a_run_uses_one_of_the_random_models_and_its_serial():
     config = smoke_inputs.load()
     for seed in range(40):
         s = smoke_inputs.choose(seed)
-        assert s.model in smoke_inputs.SMOKE_MODELS
+        assert s.model in settings.random_models()
         assert s.serial == config.serials[s.model]
         assert (s.question, s.expected_steps, s.keywords, s.image, s.pinned) == (
             config.question, config.expected_steps, config.keywords, config.image, "")
 
 
-def test_runs_use_both_fixed_hopper_models():
-    assert {smoke_inputs.choose(seed).model for seed in range(40)} == set(smoke_inputs.SMOKE_MODELS)
+def test_runs_use_every_random_model():
+    assert {smoke_inputs.choose(seed).model for seed in range(40)} == set(settings.random_models())
 
 
 def test_same_seed_same_selection():
@@ -126,7 +127,7 @@ def test_kb_model_pin_uses_that_models_serial(monkeypatch):
     assert (s.model, s.serial, s.pinned) == ("VHRS36", smoke_inputs.load().serials["VHRS36"], "KB_MODEL")
 
 
-def test_kb_model_must_be_one_of_the_four(monkeypatch):
+def test_kb_model_must_be_one_of_the_assistants(monkeypatch):
     monkeypatch.setenv("KB_MODEL", "FHRC26")
     with pytest.raises(LookupError, match="KB_MODEL='FHRC26' is not one of"):
         smoke_inputs.choose(1)
@@ -134,6 +135,6 @@ def test_kb_model_must_be_one_of_the_four(monkeypatch):
 
 def test_selection_as_dict_is_what_the_report_reads():
     d = smoke_inputs.choose(5).as_dict()
-    assert set(d) == {"seed", "pinned", "model", "serial", "question", "expectedSteps", "keywords", "image"}
+    assert set(d) == {"seed", "pinned", "randomFrom", "model", "serial", "question", "expectedSteps", "keywords", "image"}
     assert d["expectedSteps"] == list(EXPECTED)
     assert d["keywords"] and all(set(k) == {"term", "synonyms"} for k in d["keywords"])

@@ -12,18 +12,18 @@ dependencies = [
     "livekit-api>=1.0",
     # python.org's macOS build ships no CA bundle.
     "certifi>=2024.1",
-    # test_data/smoke.yaml.
+    # Each assistant's smoke.yaml.
     "pyyaml>=6.0",
 ]
 
 [tool.pytest.ini_options]
-addopts = "-p no:cacheprovider -s"
-testpaths = ["tests"]
+addopts = "-p no:cacheprovider -s --import-mode=importlib"
+testpaths = ["Utilities/tests", "Assistants"]
 pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
 markers = [
-    "live: joins a real agent session on the QA_ENV environment's deployment (nonprod by default)",
-    "offline: no network - test_data/smoke.yaml, keyword check and log parsing",
+    "agent_call: joins a real agent session on the QA_ENV environment's deployment (nonprod by default)",
+    "setup_checks: offline, no call - each assistant's data, keyword check and log parsing",
 ]
