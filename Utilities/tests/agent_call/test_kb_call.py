@@ -19,10 +19,10 @@ from datetime import datetime, timezone
 
 import pytest
 
+from Utilities import settings
+from Utilities.call_flow import run_attempt
 from Utilities.config import choose, sms_number_problem
 from Utilities.dialogue import FEEDBACK_ASK, says
-from Utilities.call_flow import run_attempt
-from Utilities import settings
 
 pytestmark = pytest.mark.agent_call
 

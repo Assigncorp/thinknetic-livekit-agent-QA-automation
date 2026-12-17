@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 
 from Utilities import config, settings
+from Utilities.answer_check import validate
 from Utilities.dialogue import pick_option
-from Utilities.keyword_validator import validate
 
 pytestmark = pytest.mark.setup_checks
 

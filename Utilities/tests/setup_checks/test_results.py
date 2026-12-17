@@ -1,17 +1,23 @@
-"""Reading what happened on a call out of the agent's worker logs. Offline.
-
-The lines mirror what `lk agent logs` printed for a real call on the deployed agent.
-"""
+"""After a call: reading the agent's logs, checking the answer, and the report. Offline."""
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
+from Utilities import answer_check
+from Utilities.answer_check import Keyword, normalize, validate
 from Utilities.helpers import wait_until
-from Utilities.keyword_validator import validate
+from Utilities.html_report import call_summary, render_evaluation, render_expected_steps, render_images, render_tool_calls
 from Utilities.tools import CallEvents, LogTail, render
 
 pytestmark = pytest.mark.setup_checks
+
+
+# ---------------------------------------------------------------------------
+# The agent's logs. The lines mirror what `lk agent logs` printed for a real call
+# ---------------------------------------------------------------------------
 
 BODY = "1. Jack the machine up.\n2. Disconnect the 50-pin connector.\nCAUTION: Do not crank engine with gate valve closed."
 
@@ -225,3 +231,259 @@ def test_only_texts_to_the_asked_number_count():
                               line("sending_text to=+16025550199 from=+1 message='b'")])
     assert [t["message"] for t in events.texts_to("6025550199")] == ["b"]
     assert events.texts_to("6025550100") == []
+
+
+# ---------------------------------------------------------------------------
+# The answer: keywords
+# ---------------------------------------------------------------------------
+
+STARTUP = ["park", "neutral", "idle"]
+
+
+def test_spoken_one_step_per_turn_passes():
+    turns = ["Sure. First, make sure the park drive switch is set to park. Let me know when that's done.",
+             "Next, check the joystick is centred in neutral.",
+             "Then put the throttle switch on idle."]
+    v = validate(STARTUP, turns)
+    assert v.passed
+    assert [i.turn for i in v.items] == [0, 1, 2]
+    assert v.items[0].said == "First, make sure the park drive switch is set to park."
+
+
+def test_order_does_not_matter():
+    assert validate(STARTUP, ["Throttle to idle, joystick in neutral, and the switch in park."]).passed
+
+
+def test_a_missing_keyword_fails_and_is_named():
+    v = validate(STARTUP, ["Put the switch in park.", "Set the throttle to idle."])
+    assert not v.passed
+    assert [i.term for i in v.failures] == ["neutral"]
+    assert v.score == pytest.approx(2 / 3)
+    assert "NOT SAID] neutral" in v.explain()
+
+
+def test_keywords_match_whole_words_only():
+    assert not validate(["park"], ["Set the parking brake."]).passed
+    assert not validate(["idle"], ["It sat idling."]).passed
+
+
+def test_plurals_count_as_the_keyword():
+    assert validate(["idle"], ["The engine idles for a minute."]).passed
+
+
+def test_case_punctuation_and_markdown_are_ignored():
+    assert validate(["idle"], ["**IDLE**"]).passed
+    assert validate(["park"], ["the Park/Drive switch"]).passed
+
+
+def test_a_synonym_counts_for_its_keyword():
+    kw = Keyword.parse({"term": "neutral", "synonyms": ["center position"]})
+    v = validate([kw], ["Keep the joystick in the center position."])
+    assert v.passed and v.items[0].said_as == "center position"
+
+
+def test_a_phrase_keyword_needs_its_words_together():
+    assert validate(["walk-around check"], ["Did you do your walk around checks?"]).passed
+    assert not validate(["walk-around check"], ["Walk to the cab and check the gauges."]).passed
+
+
+def test_a_texted_list_is_read_line_by_line():
+    text = "Startup steps:\n1. Park/Drive switch to PARK\n2. Joystick in NEUTRAL\n3. Throttle to IDLE"
+    v = validate(STARTUP, [text])
+    assert v.passed
+    assert v.items[1].said == "2. Joystick in NEUTRAL"
+
+
+def test_empty_answer_fails_every_keyword():
+    v = validate(STARTUP, [])
+    assert not v.passed and len(v.failures) == 3
+
+
+def test_no_keywords_never_passes():
+    assert not validate([], ["anything"]).passed
+
+
+@pytest.mark.parametrize("raw", [True, None, "", "  ", {"term": "idle", "synonyms": [False]}, {"synonyms": ["x"]}])
+def test_a_bad_keyword_is_refused(raw):
+    with pytest.raises(ValueError):
+        Keyword.parse(raw)
+
+
+def test_as_dict_carries_what_the_report_shows():
+    d = validate(STARTUP, ["Switch to park."]).as_dict()
+    assert d["passed"] is False and d["score"] == pytest.approx(0.3333)
+    assert d["items"][0] == {"term": "park", "synonyms": [], "passed": True, "saidAs": "park",
+                             "said": "Switch to park.", "turn": 0}
+    assert d["items"][1]["passed"] is False and d["items"][1]["said"] == ""
+
+
+@pytest.mark.parametrize(
+    ("spoken", "written"),
+    [
+        ("forty to sixty P S I", "40–60 PSI"),
+        ("forty through sixty pounds per square inch", "40-60 psi"),
+        ("thirty seconds", "30 seconds"),
+        ("two thousand two hundred R P M", "2,200 RPM"),
+        ("twenty two hundred RPM", "2200 rpm"),
+        ("three hundred feet per minute", "300 FPM"),
+        ("one sixteenth of an inch", '1/16"'),
+        ("zero point nine amps", "0.900 amps"),
+        ("five volts DC", "5.0 VDC"),
+        ("four inches", "4.00 inches"),
+        ("the Park/Drive switch", "the park drive switch"),
+        ("“IDLE” position", '"idle" positions'),
+    ],
+)
+def test_normalisation_makes_spoken_and_written_forms_equal(spoken, written):
+    assert normalize(spoken) == normalize(written)
+
+
+def test_a_value_keyword_matches_however_it_is_spoken():
+    assert validate(["40-60 PSI"], ["Crank until you see forty to sixty P S I."]).passed
+
+
+# ---------------------------------------------------------------------------
+# The answer: the LLM judge
+# ---------------------------------------------------------------------------
+
+class _Completions:
+    def __init__(self, content: str):
+        self.content = content
+        self.request = None
+
+    async def create(self, **request):
+        self.request = request
+        return type("Response", (), {
+            "choices": [type("Choice", (), {
+                "message": type("Message", (), {"content": self.content})(),
+            })()],
+        })()
+
+
+class _Client:
+    def __init__(self, content: str):
+        self.chat = type("Chat", (), {"completions": _Completions(content)})()
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        return None
+
+
+async def test_evaluate_sends_question_expected_concepts_and_answer(monkeypatch):
+    client = _Client(json.dumps({"passed": True, "reason": "All concepts are accurate.", "issues": []}))
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key-not-a-secret")
+    monkeypatch.setattr(answer_check, "AsyncOpenAI", lambda **_: client)
+
+    result = await answer_check.evaluate(
+        "How do I start?",
+        ("Put the Park/Drive switch in PARK.", "Put the joystick in neutral.", "Set the throttle to IDLE."),
+        ["Put the switch in park.", "Center the joystick and set throttle to idle."],
+    )
+
+    assert result.as_dict() == {
+        "passed": True,
+        "reason": "All concepts are accurate.",
+        "issues": [],
+        "model": answer_check.MODEL,
+    }
+    request = client.chat.completions.request
+    assert request["model"] == answer_check.MODEL
+    assert request["response_format"]["type"] == "json_schema"
+    payload = json.loads(request["messages"][1]["content"])
+    assert payload["question"] == "How do I start?"
+    assert payload["expected_steps"][1] == "Put the joystick in neutral."
+    assert payload["answer_turns"][0] == "Put the switch in park."
+
+
+async def test_evaluate_rejects_an_invalid_model_response(monkeypatch):
+    client = _Client('{"passed": "yes", "reason": "unclear", "issues": []}')
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key-not-a-secret")
+    monkeypatch.setattr(answer_check, "AsyncOpenAI", lambda **_: client)
+
+    with pytest.raises(answer_check.LLMJudgeError, match="invalid shape"):
+        await answer_check.evaluate("Question?", ("Set the switch to PARK.",), ["Answer."])
+
+
+async def test_evaluate_preserves_a_failed_judgment(monkeypatch):
+    client = _Client(json.dumps({
+        "passed": False,
+        "reason": "The steps were out of order.",
+        "issues": ["Neutral was given before PARK."],
+    }))
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key-not-a-secret")
+    monkeypatch.setattr(answer_check, "AsyncOpenAI", lambda **_: client)
+
+    result = await answer_check.evaluate(
+        "How do I start?",
+        ("Set PARK.", "Set neutral."),
+        ["Set neutral.", "Set PARK."],
+    )
+
+    assert result.passed is False
+    assert result.reason == "The steps were out of order."
+    assert result.issues == ("Neutral was given before PARK.",)
+
+
+async def test_evaluate_requires_a_key(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    with pytest.raises(answer_check.LLMJudgeError, match="OPENAI_API_KEY"):
+        await answer_check.evaluate("Question?", ("Set the switch to PARK.",), ["Answer."])
+
+
+# ---------------------------------------------------------------------------
+# The report
+# ---------------------------------------------------------------------------
+
+def test_report_separates_requested_image_from_failed_automatic_display():
+    attempt = {
+        "events": [],
+        "checkpoints": [
+            {"name": "answer_valid", "label": "Answer valid", "passed": True},
+            {"name": "image_triggered", "label": "Image shown", "passed": False,
+             "detail": "the agent never pushed an image during the explanation"},
+            {"name": "image_requested", "label": "Requested image shown", "passed": True,
+             "detail": "requested image received"},
+        ],
+        "images": {
+            # Older saved reports can contain the requested-image push in these arrays.
+            "pushes": [{"timestamp": "2026-12-17T12:20:00Z", "query": "panel", "images": 1,
+                        "to": "caller", "delivered": True}],
+            "received": [{"description": "Operator control panel or console", "urls": ["https://example.invalid/panel.jpg"]}],
+            "request": {"description": "Operator control panel or console", "received": True,
+                        "tool": {"status": "shared", "query": "panel", "picked": ["Operator control panel or console"]}},
+        },
+        "textToolTrace": [],
+    }
+
+    summary = call_summary({"passed": False}, attempt, overall=False)
+    images = render_images(attempt)
+    tool_calls = render_tool_calls(attempt)
+
+    assert "Image shown: the agent never pushed an image during the explanation" in summary
+    assert "spoken answer passed its LLM evaluation" in summary
+    assert ("Images pushed during the explanation</h3><p class=\"reason\">"
+            "the agent never pushed an image during the explanation</p>" in images)
+    assert images.index("Images pushed during the explanation") < images.index("Image requested by name")
+    assert "Operator control panel or console" in images
+    assert "1 push(es)" not in tool_calls
+
+
+def test_llm_evaluation_report_shows_ordered_rubric_and_escapes_model_text():
+    evaluation = {
+        "passed": False,
+        "model": "gpt-4o-mini",
+        "reason": "Step 2 was omitted.",
+        "issues": ["<script>"],
+    }
+
+    rendered = render_evaluation(evaluation)
+    steps = render_expected_steps(["Set PARK.", "Set neutral."])
+
+    assert "gpt-4o-mini" in rendered
+    assert "Step 2 was omitted." in rendered
+    assert "&lt;script&gt;" in rendered
+    assert "<script>" not in rendered
+    assert "<li>Set PARK.</li><li>Set neutral.</li>" in steps

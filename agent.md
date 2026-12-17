@@ -37,7 +37,7 @@ Last checked on 2026-12-17, after the layout and settings-source migration. If t
 | `make test` | **yes** | check-env → setup-checks → agent-call → report |
 | `make smoke` | **yes** | clean → install → check-env → setup-checks → agent-call → report (the same steps as CI) |
 
-- One offline test: `uv run pytest -m setup_checks Utilities/tests/setup_checks/test_keyword_validator.py -k whole_words`
+- One offline test: `uv run pytest -m setup_checks Utilities/tests/setup_checks/test_results.py -k whole_words`
 - Settings check: `uv run python -m Utilities.settings`
 - Top-level entrypoint: `python main.py` (runs `make smoke`)
 - Modifiers: `QA_ENV=prod` (environment), `QA_ASSISTANT=<entry>` (assistant), `KB_SEED=<n>` (repeat a run's model), `KB_MODEL=FHRC28` (pin the model), `KB_RETRIES` (default 1).
@@ -60,13 +60,12 @@ Last checked on 2026-12-17, after the layout and settings-source migration. If t
 │   ├── config.py                loads and validates the assistant's inputs; selects model + serial
 │   ├── settings.py              environment/assistant selection, models, .env and CI secrets; make check-env
 │   ├── tools.py                 LogTail and CallEvents for `lk agent logs`
-│   ├── keyword_validator.py     collection stopping heuristic
-│   ├── llm_judge.py             OpenAI semantic evaluation of spoken and texted answers
+│   ├── answer_check.py          validate: collection stopping heuristic; evaluate: the OpenAI judge of spoken and texted answers
 │   ├── html_report.py           the management HTML report (the call only); make report
 │   ├── helpers.py               shared phone, text and timing helpers
 │   └── tests/
 │       ├── agent_call/test_kb_call.py  the live call, one test for every assistant (marker: agent_call)
-│       └── setup_checks/test_*.py      offline, one file per module (marker: setup_checks)
+│       └── setup_checks/               offline (marker: setup_checks): test_inputs.py, test_call.py, test_results.py = before, during, after a call
 ├── Assistants/Etnyre/           only what is Etnyre's own
 │   ├── settings.json            models, random_models; agent, product page, caller and serials per environment
 │   ├── smoke.yaml               the question, ordered expected steps, collection keywords, the image
@@ -119,7 +118,7 @@ flowchart LR
         m_dlg["dialogue.py"]
         m_call["livekit.py"]
         m_logs["tools.py"]
-        m_val["keyword_validator.py"]
+        m_val["answer_check.py"]
         m_rep["html_report.py"]
         m_help["helpers.py"]
     end
@@ -157,7 +156,7 @@ flowchart TD
         C2["2 greeted<br/>first agent turn within 30 s"] --> C3
         C3["3 question_asked<br/>_greet_and_ask, _intake: serial read-back, recap, product pick"] --> C4
         C4["4 answer_received<br/>_collect_answer: one step per turn, until collection keywords"] --> C5
-        C5["5 answer_valid<br/>llm_judge.evaluate"] --> C6
+        C5["5 answer_valid<br/>answer_check.evaluate"] --> C6
         C6["6 image_triggered<br/>_check_image_triggered"] --> C7
         C7["7 image_requested<br/>_request_image"] --> C8
         C8["8 text_asked<br/>negotiate(text_rules)"] --> C9
@@ -191,7 +190,7 @@ Where each checkpoint gets its verdict:
 | 2 | `greeted` | `_greet_and_ask` | the transcript |
 | 3 | `question_asked` | `_intake` | the transcript (`dialogue.intake_rules`) |
 | 4 | `answer_received` | `_collect_answer` | the transcript |
-| 5 | `answer_valid` | `_run_call` → `llm_judge.evaluate` | ordered expected steps vs spoken answer |
+| 5 | `answer_valid` | `_run_call` → `answer_check.evaluate` | ordered expected steps vs spoken answer |
 | 6 | `image_triggered` | `_check_image_triggered` | agent logs (`CallEvents.image_pushes`) **and** caller screen (`Call.images`) |
 | 7 | `image_requested` | `_request_image` | agent logs (`CallEvents.image_requests`) **and** caller screen, matched by `same_image` |
 | 8 | `text_asked` | `_Flow.negotiate` | the transcript (`dialogue.text_rules`) |
@@ -284,7 +283,7 @@ Runs on the same environment queue behind each other (`concurrency: qa-<ENV>`). 
 
 ## 6. Design decisions (don't undo without asking)
 
-- **Answer pass/fail uses the OpenAI LLM judge** ([llm_judge.py](Utilities/llm_judge.py)); it evaluates ordered `expected_steps` from the assistant's `smoke.yaml` and accepts equivalent wording. Keyword matching remains only as a stopping heuristic during answer collection. LLM/API errors fail the evaluation; do not silently fall back to keyword matching. Offline tests mock the API.
+- **Answer pass/fail uses the OpenAI LLM judge** ([answer_check.py](Utilities/answer_check.py)); it evaluates ordered `expected_steps` from the assistant's `smoke.yaml` and accepts equivalent wording. Keyword matching remains only as a stopping heuristic during answer collection. LLM/API errors fail the evaluation; do not silently fall back to keyword matching. Offline tests mock the API.
 - **Fixed inputs.** There is one question and one image (`Operator control panel or console`), both in the assistant's `smoke.yaml`. The only random choice is the model, FHRC28 or FHRC36 (seeded). `KB_MODEL` can pin any of the four.
 - **Each model has its own product and image store.** The image is confirmed only in FHRC28's and FHRC36's stores. When an image check fails, find which model ran and its `kb_id` (`searching_images kb_id=…` in the worker log) before blaming the question. Both image checks hard-fail. They are never skipped.
 - **Two environments only:** nonprod (setting names without a prefix) and prod (`PROD_` prefix). Locally, secrets are loaded from `.env`; CI reads repository secrets.
@@ -320,20 +319,20 @@ feature branch (e.g. develop-phase1_basic) --PR--> develop --PR--> master
 **Tests**
 - Every test module sets `pytestmark = pytest.mark.setup_checks` or `pytest.mark.agent_call`. Offline tests must never touch the network.
 - Test names read as sentences: `test_a_bad_file_fails_before_any_call`.
-- Log fixtures in `test_agent_logs_client.py` copy real `lk agent logs` lines. When the agent's log format changes, update them with real lines.
+- Log fixtures in `test_results.py` copy real `lk agent logs` lines. When the agent's log format changes, update them with real lines.
 
 **Where to make a change**
 
 | To change… | Edit | Check offline with |
 |---|---|---|
-| an assistant's agent, product, caller or serials, or a new assistant | `Assistants/<name>/settings.json`; a new folder's name also goes in the `assistant` dropdown in `smoke.yml` | `make setup-checks` (test_settings compares the two), `make check-env` |
-| the question, keywords, synonyms or image | the assistant's `smoke.yaml` only, no code | `make setup-checks` (test_config, test_etnyre) |
-| how spoken forms normalise (numbers, units, plurals) | `keyword_validator.py` | `make setup-checks` (test_keyword_validator) |
-| how the caller reads the agent's wording | the phrase patterns at the top of `dialogue.py` (`READY`, `TEXT_OFFER`, `FEEDBACK_ASK`, …) | `make setup-checks` (test_dialogue); a live run only with an OK |
-| what the caller says, or when | the caller lines and `Rule` tables in `dialogue.py`. Order matters: the first rule that fits wins | `make setup-checks` (test_dialogue) |
+| an assistant's agent, product, caller or serials, or a new assistant | `Assistants/<name>/settings.json`; a new folder's name also goes in the `assistant` dropdown in `smoke.yml` | `make setup-checks` (test_inputs compares the two), `make check-env` |
+| the question, keywords, synonyms or image | the assistant's `smoke.yaml` only, no code | `make setup-checks` (test_inputs, test_etnyre) |
+| how spoken forms normalise (numbers, units, plurals) | `answer_check.py` | `make setup-checks` (test_results) |
+| how the caller reads the agent's wording | the phrase patterns at the top of `dialogue.py` (`READY`, `TEXT_OFFER`, `FEEDBACK_ASK`, …) | `make setup-checks` (test_call); a live run only with an OK |
+| what the caller says, or when | the caller lines and `Rule` tables in `dialogue.py`. Order matters: the first rule that fits wins | `make setup-checks` (test_call) |
 | a timeout | the `*_S` constants at the top of `Utilities/call_flow.py` | `make setup-checks` |
-| parsing of the agent's logs | a `CallEvents` method and its `_HANDLERS` entry in `Utilities/tools.py` | `make setup-checks` (test_agent_logs_client) |
-| a setting | `Utilities/settings.py` (`ASSISTANT_REQUIRED` / `ASSISTANT_OPTIONAL`) and each assistant's `settings.json`; or for a secret `ENV_SETTINGS` / `SECRETS`, the settings step in `smoke.yml` (both the `env:` map and the `for name in` list), README "Settings in CI" | `make setup-checks` (test_settings checks the workflow against `settings.ENV_SETTINGS`) |
+| parsing of the agent's logs | a `CallEvents` method and its `_HANDLERS` entry in `Utilities/tools.py` | `make setup-checks` (test_results) |
+| a setting | `Utilities/settings.py` (`ASSISTANT_REQUIRED` / `ASSISTANT_OPTIONAL`) and each assistant's `settings.json`; or for a secret `ENV_SETTINGS` / `SECRETS`, the settings step in `smoke.yml` (both the `env:` map and the `for name in` list), README "Settings in CI" | `make setup-checks` (test_inputs checks the workflow against `settings.ENV_SETTINGS`) |
 | a checkpoint | `Utilities.call_flow.CHECKPOINTS` (and `OPTIONAL`), a `flow.mark(...)` call, the README checkpoint table | `make setup-checks`, `make report` |
 | the report | `Utilities/html_report.py`. Its input schema is `Attempt.as_dict()` | `make report` (re-renders from the existing `report/data/`) |
 

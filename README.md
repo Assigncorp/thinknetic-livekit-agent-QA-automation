@@ -1,6 +1,6 @@
 # Thinknetic LiveKit agent: smoke test
 
-This is the standard smoke test for the deployed Etnyre ChipSpreader support agent. It runs against one environment at a time: nonprod by default, or prod (see [Environments](#environments)). Every run executes two stages in order:
+This is the standard smoke test for Thinknetic's deployed support agents. Each one is an entry in [Assistants](#assistants); the first is Etnyre's ChipSpreader. It runs against one environment at a time: nonprod by default, or prod (see [Environments](#environments)). Every run executes two stages in order:
 
 1. **Setup checks** (offline):
    - [smoke.yaml](Assistants/Etnyre/smoke.yaml), the call's fixed inputs, is valid
@@ -27,6 +27,7 @@ The product-page UI test (Playwright) is no longer here. It now lives in its own
 First-time setup:
 
 ```bash
+brew install uv             # installs Python packages and runs the tests (needs Python 3.11 or later)
 brew install livekit-cli    # the `lk` CLI, to read the agent's logs (CI installs it too)
 cp .env.example .env        # then fill in the required local values
 ```
@@ -50,6 +51,8 @@ open report/index.html
 | `make setup-checks` | Setup checks only, with no call. Results show in the terminal, not in a report. |
 | `make agent-call` | Live call only. |
 | `make report` | Builds `report/index.html` from whatever has run. |
+| `make install` / `make clean` | Installs the packages / removes the old reports and caches. |
+| `KB_RETRIES=0 make agent-call` | Turns the retry off, so a failed call is not made again. Each call sends a real text and creates a callback task. |
 | `KB_SEED=123456789 make agent-call` | Repeats a run's exact model (and so serial). The seed is printed and shown in the report. |
 | `KB_MODEL=FHRC28 make agent-call` | Pins the model, and so its serial. Any of the four models works here, but each has its own image store, and the image in [smoke.yaml](Assistants/Etnyre/smoke.yaml) is confirmed only in FHRC28's and FHRC36's, so a VHRS model's image check can fail. |
 
@@ -180,7 +183,6 @@ Every run checks both files first. It fails before the call, naming every proble
 - the question is empty
 - there is no ordered expected answer step
 - there is no keyword, or a keyword is listed twice
-- there is no keyword, or a keyword is listed twice
 - the image is missing or empty
 
 ## Read the report
@@ -218,7 +220,7 @@ To test a feature branch without opening a PR, run the workflow by hand and pick
 
 | Trigger | Environment | Suite |
 |---|---|---|
-| Every pull request into `develop` | nonprod | `smoke`, always |
+| Every pull request into `develop`, and every push to its branch (each makes a real call) | nonprod | `smoke`, always |
 | Every push to `develop` (a merged PR included) | nonprod | `smoke`, always |
 | Monday to Friday at 06:00 IST (scheduled), on `develop` | nonprod | `smoke`, always |
 | Manual: Actions → **qa** → **Run workflow**, on the branch you pick | the one you pick from the **environment** list (NONPROD, PROD), and the assistant from the **assistant** list | the one you pick from the **suite** list |
@@ -254,7 +256,7 @@ CI reads the settings below from repository secrets (Settings → Secrets and va
 | Number that receives the test text | `SMS_TEST_PHONE` | `PROD_SMS_TEST_PHONE` |
 | OpenAI judge | `OPENAI_API_KEY` | `PROD_OPENAI_API_KEY` |
 
-The repository already has nonprod's LiveKit and SMS secrets. Add the OpenAI key as a repository secret. Everything else comes from [settings.json](Assistants/Etnyre/settings.json); repository variables are not read.
+The repository already has all of nonprod's secrets. Prod's are not set yet. Everything else comes from [settings.json](Assistants/Etnyre/settings.json); repository variables are not read.
 
 ## Layout
 
@@ -269,12 +271,11 @@ Utilities/                            shared by every assistant
   config.py                           loads the assistant's inputs and picks the model and serial
   settings.py                         QA_ENV, assistant selection, .env/CI settings; make check-env
   tools.py                            the agent's own logs (lk agent logs): texts, callback task, images, call log
-  keyword_validator.py                keyword-based answer-collection stopping heuristic
-  llm_judge.py                        OpenAI semantic answer evaluation
+  answer_check.py                     the answer: keywords that end the collecting, and the OpenAI judge
   html_report.py                      report/index.html, the live call only; make report
   helpers.py                          shared helpers: phone numbers, waiting, text and time
   tests/agent_call/test_kb_call.py    the live call, for whichever assistant is picked (make agent-call)
-  tests/setup_checks/                 offline checks of the shared code and every assistant's files (make setup-checks)
+  tests/setup_checks/                 test_inputs (before a call), test_call (during), test_results (after); make setup-checks
 Assistants/Etnyre/                    everything that is Etnyre's own
   settings.json                       its models, agent, product page, test caller and serials
   smoke.yaml                          its question, expected steps, keywords and image

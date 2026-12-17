@@ -28,12 +28,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from Utilities import dialogue
+from Utilities.answer_check import Evaluation, Keyword, LLMJudgeError, OpenAIError, evaluate, validate
 from Utilities.config import Selection
 from Utilities.dialogue import Rule, asks, first_fit, is_holding, is_idle_check, says
-from Utilities.livekit import Call, SessionError, page_session
 from Utilities.helpers import counts_text, last10, mask, mmss, redact, wait_until
-from Utilities.keyword_validator import Keyword, validate
-from Utilities.llm_judge import Evaluation, LLMJudgeError, OpenAIError, evaluate
+from Utilities.livekit import Call, SessionError, page_session
 from Utilities.settings import REPORT_INTERNAL, ROOT
 from Utilities.tools import LogTail, accepted, render, unavailable_reason
 
@@ -300,7 +299,7 @@ async def run_attempt(number: int, selection: Selection, caller: dict[str, str],
 
 async def _run_call(flow: _Flow, selection: Selection, rng: random.Random) -> None:
     """The stages in order. The call stops early only when it never started or the question was never taken."""
-    attempt, caller_phone, sms_phone = flow.attempt, flow.attempt.caller_phone, flow.attempt.sms_phone
+    caller_phone, sms_phone = flow.attempt.caller_phone, flow.attempt.sms_phone
     await _follow_logs(flow)
     if not (await _connect(flow) and await _greet_and_ask(flow, selection)):
         return

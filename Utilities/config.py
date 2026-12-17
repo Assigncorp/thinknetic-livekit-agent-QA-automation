@@ -22,8 +22,8 @@ from typing import Any
 import yaml
 
 from Utilities import settings
+from Utilities.answer_check import Keyword
 from Utilities.helpers import digits, last10
-from Utilities.keyword_validator import Keyword
 
 
 class ConfigError(ValueError):
