@@ -25,7 +25,7 @@ WORKFLOW = settings.ROOT / ".github" / "workflows" / "smoke.yml"
 @pytest.fixture
 def clean(monkeypatch):
     """No setting in the process environment; the originals come back after the test."""
-    for key in (*settings.all_settings(), "SERIAL_M1", "QA_ENV", "QA_ASSISTANT", "KB_SEED", "GITHUB_ACTIONS"):
+    for key in (*settings.all_settings(), "SERIAL_M1", "QA_ENV", "QA_ASSISTANT", "KB_SEED", "GITHUB_ACTIONS", "ANSWER_CHECK"):
         monkeypatch.setenv(key, "")
     return monkeypatch
 
@@ -140,9 +140,44 @@ def test_every_assistant_is_complete(clean, tmp_path, picked):
         for key in settings.all_settings():
             clean.setenv(key, "")
         clean.setenv("QA_ENV", env)
+        clean.setenv("ANSWER_CHECK", "keywords+llm")  # every ENV_SETTINGS setting is then required
         settings.load()
         assert settings.missing() == list(settings.ENV_SETTINGS), env
         smoke_inputs.load()  # its smoke.yaml is valid and each model has its own serial
+
+
+@pytest.mark.parametrize(("answer_check", "key", "mode", "needs_key"), [
+    ("", "", "keywords", False),                      # the default: keywords only
+    ("", "sk-test", "keywords", False),               # a key alone never turns the judge on
+    ("keywords", "sk-test", "keywords", False),       # chosen: keywords only, the key is not used
+    ("KEYWORDS+LLM", "", "keywords+llm", True),       # chosen without a key: check-env names it
+])
+def test_answer_check_is_keywords_unless_the_llm_is_chosen(clean, answer_check, key, mode, needs_key):
+    clean.setenv("ANSWER_CHECK", answer_check)
+    clean.setenv("OPENAI_API_KEY", key)
+    assert settings.answer_check() == mode
+    assert settings.uses_llm() is (mode == "keywords+llm")
+    assert ("OPENAI_API_KEY" in settings.required()) is needs_key
+    assert ("OPENAI_API_KEY" in settings.missing()) is (needs_key and not key)
+
+
+def test_answer_check_rejects_an_unknown_choice(clean):
+    clean.setenv("ANSWER_CHECK", "llm")
+    with pytest.raises(settings.SettingsError, match="keywords, keywords\\+llm"):
+        settings.answer_check()
+
+
+def test_answer_check_is_read_from_dotenv(clean, tmp_path, monkeypatch):
+    _dotenv(tmp_path, monkeypatch, "OPENAI_API_KEY=sk-test\nANSWER_CHECK=keywords\n")
+    settings.load()
+    assert settings.answer_check() == "keywords"
+
+
+def test_the_workflow_offers_every_answer_check():
+    workflow = yaml.load(WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    dropdown = workflow["on"]["workflow_dispatch"]["inputs"]["answer_check"]
+    assert set(dropdown["options"]) == set(settings.ANSWER_CHECKS)
+    assert workflow["jobs"]["qa"]["env"]["ANSWER_CHECK"] == "${{ inputs.answer_check }}"
 
 
 def test_qa_assistant_picks_the_folder_and_there_is_a_default(clean, tmp_path):

@@ -28,6 +28,7 @@
 #                 smoke         setup checks + live call (the same as the scheduled run)
 #                 setup-checks  setup checks only (offline)
 #                 agent-call    live call only
+#               and how the answer is checked (answer_check): keywords+llm or keywords only.
 #
 # Every stage in the suite must pass; a failed stage shows red and fails the run.
 name: qa
@@ -65,6 +66,13 @@ on:
           - smoke
           - setup-checks
           - agent-call
+      answer_check:
+        description: "How the answer is checked: keywords only, or keywords + the LLM judge (needs the OpenAI key secret)"
+        type: choice
+        default: keywords
+        options:
+          - keywords
+          - keywords+llm
       kb_seed:
         description: "KB_SEED - reproduce a run's model (blank = random)"
         required: false
@@ -99,6 +107,8 @@ jobs:
       QA_PREFIX: ${{ inputs.environment == 'PROD' && 'PROD_' || '' }}
       # Blank on a PR, push or schedule: settings.DEFAULT_ASSISTANT.
       QA_ASSISTANT: ${{ inputs.assistant }}
+      # Blank on a PR, push or schedule: keywords only.
+      ANSWER_CHECK: ${{ inputs.answer_check }}
       KB_SEED: ${{ inputs.kb_seed }}
       KB_MODEL: ${{ inputs.kb_model }}
       KB_RETRIES: "1"
@@ -163,13 +173,13 @@ jobs:
 
       - name: Install fresh (uv sync)
         id: install
-        run: make install
+        run: python3 main.py install
 
       # Without these the live test skips instead of failing, which would look like a pass.
       - name: Check the environment's settings
         id: envcheck
         if: steps.plan.outputs.call == 'true'
-        run: make check-env
+        run: python3 main.py check-env
 
       # The agent runs on LiveKit Cloud; the live call reads its worker logs with `lk agent logs`.
       - name: Install the LiveKit CLI
@@ -194,7 +204,7 @@ jobs:
       - name: Setup checks (each assistant's data, keyword check, log parsing)
         id: setup_checks
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.plan.outputs.checks == 'true' }}
-        run: make setup-checks
+        run: python3 main.py setup-checks
 
       - name: LiveKit KB-steps call
         id: agent_call
@@ -202,11 +212,11 @@ jobs:
           ${{ !cancelled() && steps.install.outcome == 'success' && steps.lkcli.outcome == 'success'
               && steps.envcheck.outcome == 'success' && steps.plan.outputs.call == 'true'
               && (steps.plan.outputs.checks != 'true' || steps.setup_checks.outcome == 'success') }}
-        run: make agent-call
+        run: python3 main.py agent-call
 
       - name: Build the HTML report
         if: always()
-        run: make report
+        run: python3 main.py report
 
       # The report page on its own, not zipped, so the QA summary's link opens it in the browser.
       # An unzipped upload takes one file and is named after it, so the page gets this run's name.

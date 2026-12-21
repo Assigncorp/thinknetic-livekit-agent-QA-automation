@@ -10,14 +10,15 @@
 # four models' manuals: Park/Drive switch in PARK, joystick in neutral, Throttle Run/Idle in IDLE.
 question: I've finished my walk-around checks. Can you take me through starting the engine from the operator control panel, in the right order?
 
-# The LLM judge evaluates that these expected steps are conveyed accurately and in order.
+# Used only with ANSWER_CHECK=keywords+llm: the LLM judge checks these steps are conveyed accurately
+# and in order.
 expected_steps:
   - Put the Park/Drive switch in PARK.
   - Put the joystick in neutral.
   - Set the Throttle Run/Idle switch to IDLE.
 
-# These keywords are only a stopping heuristic while collecting the spoken answer; they do not
-# determine the pass/fail verdict. The texted steps and spoken answer are judged against expected_steps.
+# Every run: the spoken answer and the texted steps must each say every keyword, in any order. The
+# caller also stops collecting the answer once every keyword has been said.
 #
 # A keyword can list synonyms; any one of them counts:
 #   - term: neutral

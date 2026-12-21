@@ -9,7 +9,8 @@ import pytest
 from Utilities import answer_check
 from Utilities.answer_check import Keyword, normalize, validate
 from Utilities.helpers import wait_until
-from Utilities.html_report import call_summary, render_evaluation, render_expected_steps, render_images, render_tool_calls
+from Utilities.html_report import (call_summary, render_answer_check, render_evaluation, render_expected_steps, render_images,
+                                   render_tool_calls)
 from Utilities.tools import CallEvents, LogTail, render
 
 pytestmark = pytest.mark.setup_checks
@@ -463,7 +464,7 @@ def test_report_separates_requested_image_from_failed_automatic_display():
     tool_calls = render_tool_calls(attempt)
 
     assert "Image shown: the agent never pushed an image during the explanation" in summary
-    assert "spoken answer passed its LLM evaluation" in summary
+    assert "spoken answer passed its check" in summary
     assert ("Images pushed during the explanation</h3><p class=\"reason\">"
             "the agent never pushed an image during the explanation</p>" in images)
     assert images.index("Images pushed during the explanation") < images.index("Image requested by name")
@@ -487,3 +488,20 @@ def test_llm_evaluation_report_shows_ordered_rubric_and_escapes_model_text():
     assert "&lt;script&gt;" in rendered
     assert "<script>" not in rendered
     assert "<li>Set PARK.</li><li>Set neutral.</li>" in steps
+
+
+def test_answer_check_report_shows_the_llm_verdict_only_when_the_judge_ran():
+    keywords = validate(["park", "idle"], ["Put it in park."]).as_dict()
+    evaluation = {"passed": True, "model": "gpt-4o-mini", "reason": "All steps given.", "issues": []}
+
+    keywords_only = render_answer_check(keywords, None, llm=False)
+    both = render_answer_check(keywords, evaluation, llm=True)
+
+    assert "1 of 2 keywords said" in keywords_only and "LLM" not in keywords_only
+    assert "1 of 2 keywords said" in both and "All steps given." in both
+    assert "No LLM evaluation was recorded" in render_answer_check(keywords, None, llm=True)
+
+
+def test_call_summary_names_the_answer_check_used():
+    assert "and the LLM judged them correct" in call_summary({"answerCheck": "keywords+llm"}, None, overall=True)
+    assert "LLM" not in call_summary({"answerCheck": "keywords"}, None, overall=True)

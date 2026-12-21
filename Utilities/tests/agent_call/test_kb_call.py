@@ -3,7 +3,8 @@ The LiveKit KB-steps smoke call - one live call to the deployed agent.
 
 The same test for every assistant; QA_ASSISTANT picks which. It picks one of the assistant's models at
 random (seed logged; KB_SEED / KB_MODEL reproduce or pin it) and calls with that model's serial. It
-asks the one question of the assistant's smoke.yaml, has the answer judged against its expected steps,
+asks the one question of the assistant's smoke.yaml, checks the answer for its keywords (and with the
+LLM judge against its expected steps when ANSWER_CHECK is keywords+llm),
 then asks to see its one image and checks that exact image is shown. A failed call is retried once in
 a fresh room; both attempts land in the report.
 
@@ -45,6 +46,7 @@ async def test_kb_steps_call(caller):
     print(f"\n[kb] env={settings.name()} assistant={settings.assistant()} agent={os.environ['AGENT_NAME']} "
           f"seed={selection.seed} (KB_SEED={selection.seed} reproduces this run) "
           f"model={selection.model} serial={selection.serial} "
+          f"answer_check={settings.answer_check()} ({settings.answer_check_source()}) "
           f"keywords={', '.join(k.term for k in selection.keywords)} "
           f"image={selection.image!r}")
     rng = random.Random(selection.seed)
@@ -67,6 +69,7 @@ async def test_kb_steps_call(caller):
         "finishedAt": datetime.now(timezone.utc).isoformat(),
         "passed": final.passed,
         "retried": len(attempts) > 1,
+        "answerCheck": settings.answer_check(),
         "selection": selection.as_dict(),
         "attempts": [a.as_dict() for a in attempts],
     }, indent=2, ensure_ascii=False), encoding="utf-8")

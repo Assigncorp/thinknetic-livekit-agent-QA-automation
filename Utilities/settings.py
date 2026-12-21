@@ -10,13 +10,21 @@ name of a folder in Assistants/ (the default is DEFAULT_ASSISTANT). Settings liv
     .env / CI secrets                 ENV_SETTINGS: LiveKit credentials, SMS_TEST_PHONE and the OpenAI
                                       key. Use the setting name for nonprod and PROD_ + name for prod.
 
+ANSWER_CHECK picks how the answer and the texted steps are checked:
+
+    keywords        every keyword of smoke.yaml must be said
+    keywords+llm    that, and the OpenAI LLM judge against smoke.yaml's expected_steps
+    (unset)         keywords
+
+keywords+llm needs OPENAI_API_KEY; keywords never uses it.
+
 A value already in the process environment wins over .env or the assistant configuration. CI passes
 secrets this way (.github/workflows/smoke.yml). A blank value counts as unset.
 
 A prod run never takes a nonprod value: a missing PROD_ setting, or an assistant with no "prod" block,
 stays missing instead of pointing the prod run at nonprod.
 
-Run as a script (make check-env) it shows where each setting comes from, and exits non-zero when
+Run as a script (python main.py check-env) it shows where each setting comes from, and exits non-zero when
 one the live call needs is missing, so CI fails before the call instead of skipping it. Secrets
 are shown as "set", never printed.
 """
@@ -52,6 +60,9 @@ ASSISTANT_REQUIRED = ("AGENT_NAME", "APP_BASE_URL", "ORG_SLUG", "PRODUCT_SLUG")
 # AGENT_ID is looked up from AGENT_NAME, TEST_CALLER_* default in conftest.py.
 ASSISTANT_OPTIONAL = ("AGENT_ID", "TEST_CALLER_NAME", "TEST_CALLER_COMPANY", "TEST_CALLER_PHONE")
 ENVIRONMENTS = ("nonprod", "prod")
+KEYWORDS, KEYWORDS_LLM = "keywords", "keywords+llm"
+ANSWER_CHECKS = (KEYWORDS, KEYWORDS_LLM)
+LLM_ONLY = ("OPENAI_API_KEY",)  # needed only when the LLM judge runs
 # Never printed.
 SECRETS = frozenset({"LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "SMS_TEST_PHONE", "OPENAI_API_KEY"})
 
@@ -122,17 +133,39 @@ def random_models() -> list[str]:
     return data.get("random_models", list(data["models"]))
 
 
+def answer_check() -> str:
+    """keywords or keywords+llm: ANSWER_CHECK; keywords when it is unset."""
+    picked = (os.getenv("ANSWER_CHECK") or "").strip().lower()
+    if not picked:
+        return KEYWORDS
+    if picked not in ANSWER_CHECKS:
+        raise SettingsError(f"ANSWER_CHECK={picked!r} is not one of: {', '.join(ANSWER_CHECKS)}")
+    return picked
+
+
+def uses_llm() -> bool:
+    return answer_check() == KEYWORDS_LLM
+
+
+def answer_check_source() -> str:
+    """Why this run checks answers the way it does, for check-env and the report."""
+    if (os.getenv("ANSWER_CHECK") or "").strip():
+        return "ANSWER_CHECK"
+    return "ANSWER_CHECK unset: the default"
+
+
 def assistant_required() -> tuple[str, ...]:
     return (*ASSISTANT_REQUIRED, *(f"SERIAL_{model}" for model in models()))
 
 
 def required() -> tuple[str, ...]:
-    """What the live call cannot run without."""
-    return (*ENV_SETTINGS, *assistant_required())
+    """What the live call cannot run without. The OpenAI key only when the LLM judge runs."""
+    env = ENV_SETTINGS if uses_llm() else tuple(k for k in ENV_SETTINGS if k not in LLM_ONLY)
+    return (*env, *assistant_required())
 
 
 def all_settings() -> tuple[str, ...]:
-    return (*required(), *ASSISTANT_OPTIONAL)
+    return (*ENV_SETTINGS, *assistant_required(), *ASSISTANT_OPTIONAL)
 
 
 def _assistant_settings() -> dict[str, str]:
@@ -161,7 +194,7 @@ def load() -> dict[str, str]:
     }
     candidates |= {
         key: (dotenv.get(key), ".env")
-        for key in ("KB_SEED", "KB_MODEL", "KB_RETRIES")
+        for key in ("KB_SEED", "KB_MODEL", "KB_RETRIES", "ANSWER_CHECK")
     }
     candidates |= {k: (v, "settings.json") for k, v in _assistant_settings().items()}
     known = all_settings()
@@ -196,7 +229,7 @@ def how_to_set(keys: list[str]) -> str:
 
 
 def main() -> int:
-    """make check-env: each setting, its value and where it came from."""
+    """python main.py check-env: each setting, its value and where it came from."""
     try:
         origin = load()
     except SettingsError as exc:
@@ -204,6 +237,11 @@ def main() -> int:
         return 1
     env, ci = name(), in_ci()
     print(f"== env: {env}, assistant: {os.environ['QA_ASSISTANT']}")
+    try:
+        print(f"== answer check: {answer_check()} ({answer_check_source()})")
+    except SettingsError as exc:
+        print(f"== env: {exc}")
+        return 1
     for key in all_settings():
         value = os.getenv(key, "")
         shown = "set" if value and key in SECRETS else (value or "-")

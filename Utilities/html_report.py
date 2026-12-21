@@ -1,7 +1,7 @@
 """
 Build report/index.html - the smoke run's report, for people who were not there.
 
-    make report
+    python main.py report
 
 Reads whatever the run left in report/data/ and never fails because a part is
 missing (a call that did not run is shown as "Did not run" and fails the
@@ -74,7 +74,7 @@ CSS = """
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);
 font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
 main{max-width:1400px;margin:0 auto;padding:16px}
-h1{font-size:1.5rem;margin:0}h2{font-size:1.2rem;margin:0 0 12px}h3{font-size:1rem;margin:16px 0 8px}
+h1{font-size:1.5rem;margin:0}h2{font-size:1.2rem;margin:0 0 12px}h3{font-size:1rem;margin:16px 0 8px}h4{font-size:.95rem;margin:12px 0 6px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin:0 0 16px}
 .banner{border-radius:12px;padding:20px;margin:0 0 16px;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
 .banner.pass{background:var(--pass-bg);color:var(--pass)}.banner.fail{background:var(--fail-bg);color:var(--fail)}
@@ -190,6 +190,41 @@ def ist(iso: str) -> str:
         return "-"
     dt = _parse_iso(iso)
     return iso if dt is None else dt.astimezone(IST).strftime("%d %b %Y, %I:%M %p IST")
+
+
+def render_keywords_table(validation: dict) -> str:
+    """One row per expected keyword: where the agent said it, or that it never did."""
+    rows = []
+    for item in validation.get("items", []):
+        synonyms = item.get("synonyms") or []
+        also = f'<br><span class="muted">or: {e(", ".join(synonyms))}</span>' if synonyms else ""
+        said = (e(item.get("said") or "") if item.get("passed") else '<span class="muted">never said</span>')
+        rows.append(
+            f"<tr><td class=kw data-label='Keyword'><strong>{e(item.get('term', ''))}</strong>{also}</td>"
+            f"<td class=said data-label='Where the agent said it'>{said}</td>"
+            f"<td data-label='Result'>{pill(bool(item.get('passed')), 'Said', 'Not said')}</td></tr>")
+    return table(["Keyword", "Where the agent said it", "Result"], "".join(rows))
+
+
+def keyword_summary(validation: dict) -> str:
+    items = validation.get("items", [])
+    said = sum(1 for i in items if i.get("passed"))
+    return f"{said} of {len(items)} keywords said. The keyword check passes only when every keyword is said, in any order."
+
+
+def uses_llm(kb: dict | None) -> bool:
+    """Whether this run used the LLM judge. Results from before ANSWER_CHECK always did."""
+    return (kb or {}).get("answerCheck", "keywords+llm") == "keywords+llm"
+
+
+def render_answer_check(keywords: dict | None, evaluation: dict | None, llm: bool) -> str:
+    """The keyword check, and the LLM judge's verdict when the run used it."""
+    out = ""
+    if keywords:
+        out += f'<h4>Keywords</h4><p class="muted">{e(keyword_summary(keywords))}</p>' + render_keywords_table(keywords)
+    if llm:
+        out += '<h4>LLM judge</h4>' + render_evaluation(evaluation)
+    return out or '<p class="muted">No answer was checked in this attempt.</p>'
 
 
 def render_evaluation(result: dict | None) -> str:
@@ -371,8 +406,9 @@ def render_checks(att: dict) -> str:
 
 
 def call_summary(kb: dict | None, last: dict | None, overall: bool) -> str:
+    checked = "held every keyword and the LLM judged them correct" if uses_llm(kb) else "held every keyword"
     if overall:
-        return "Everything checked out: the LLM judged the spoken answer and texted steps correct, and the call closed properly."
+        return f"Everything checked out: the spoken answer and texted steps {checked}, and the call closed properly."
     if not kb:
         return "The phone-call check did not run."
     if last:
@@ -381,22 +417,22 @@ def call_summary(kb: dict | None, last: dict | None, overall: bool) -> str:
         failure_text = "; ".join(f'{c.get("label", c.get("name"))}: {c.get("detail") or "failed"}'
                                  for c in failures)
         answer = next((c for c in last.get("checkpoints", []) if c.get("name") == "answer_valid"), None)
-        answer_text = (" The spoken answer passed its LLM evaluation." if answer and answer.get("passed") else "")
+        answer_text = (" The spoken answer passed its check." if answer and answer.get("passed") else "")
         if failure_text:
             return f"The call failed at: {failure_text}.{answer_text} Details below."
     return "The phone-call check failed. Details below."
 
 
-def render_attempt(att: dict, question: str, show_checks: bool = True) -> str:
-    answer_evaluation = render_evaluation(att.get("validation"))
+def render_attempt(att: dict, question: str, show_checks: bool = True, llm: bool = True) -> str:
+    answer_evaluation = render_answer_check(att.get("keywordCheck"), att.get("validation"), llm)
     text = att.get("text") or {}
     text_html = ""
     if text.get("message"):
         text_html = ('<h3>The steps sent by text</h3><p class="muted">What the agent texted, as recorded in its own logs, '
-                     'evaluated against the same ordered expected steps as the spoken answer.</p>'
+                     'checked the same way as the spoken answer.</p>'
                      + (f'<p><strong>Sent to:</strong> the {e(text["to"])}</p>' if text.get("to") else "")
                      + f'<div class="q" style="white-space:pre-wrap">{e(text["message"])}</div>'
-                     + render_evaluation(text.get("validation")))
+                     + render_answer_check(text.get("keywordCheck"), text.get("validation"), llm))
     checks = f'<h3>The checks</h3>{render_checks(att)}' if show_checks else ""
     chat = (f'<h3>The call, as it happened</h3>{render_chat(att["events"], att.get("rating"))}'
             if not att["passed"] else "")
@@ -405,7 +441,7 @@ def render_attempt(att: dict, question: str, show_checks: bool = True) -> str:
             f'<strong>Run duration</strong> (this attempt\'s test run, post-call checks included): {secs(att["durationMs"])}</p>'
             f'{checks}'
             f'{render_qa(att, question)}'
-            f'<h3>The answer: LLM evaluation</h3>{answer_evaluation}{text_html}'
+            f'<h3>The answer</h3>{answer_evaluation}{text_html}'
             f'{chat}')
     title = (f'Attempt {att["number"]} {pill(att["passed"])} '
              f'<span class="time">{e(att.get("roomSid") or att.get("room") or "")}</span>')
@@ -427,6 +463,8 @@ def build() -> str:
 
     sel = (kb or {}).get("selection", {})
     expected_steps = sel.get("expectedSteps") or []
+    llm = uses_llm(kb)
+    method = "keywords and the LLM judge" if llm else "keywords only"
     attempts = (kb or {}).get("attempts", [])
     last = attempts[-1] if attempts else None  # the verdict attempt
     started = meta["startedAt"] or (kb or {}).get("startedAt", "")
@@ -482,7 +520,7 @@ def build() -> str:
     overview = section("What was checked", ('<ol class="checks">'
                 f'<li><span class="num {"pass" if overall else "fail"}">1</span><div class="grow"><strong>Phone-call check</strong> '
                 f'{pill(kb["passed"] if kb else None)}<div class="muted">A test caller asked the agent the test question '
-                f'and used an LLM to evaluate its answer against the expected concepts'
+                f'and checked its answer ({e(method)})'
                 + (" · retried once" if kb and kb.get("retried") else "")
                 + "".join(f' · <code>{e(room_ref(a))}</code>' for a in attempts)
                 + '</div></div></li></ol>'))
@@ -512,15 +550,14 @@ def build() -> str:
     if attempts:
         checks_top = f'<section class="card"><h2>The checks</h2>{render_checks(last)}</section>'
 
-    # The LLM verdict, up front, for the verdict attempt.
+    # The answer check, up front, for the verdict attempt.
     steps_top = ""
-    if last and last.get("validation"):
-        v = last["validation"]
+    if last and (last.get("keywordCheck") or last.get("validation")):
         which = (f' (attempt {last["number"]} of {len(attempts)}, the last one)' if len(attempts) > 1 else "")
-        steps_top = section("The answer: LLM evaluation", (
+        steps_top = section(f"The answer: {method}", (
                      f'<p class="muted">Question: “{e(sel.get("question", ""))}”{e(which)}</p>'
-                     f'<h3>Expected answer steps</h3>{render_expected_steps(expected_steps)}'
-                     + render_evaluation(v)))
+                     + (f'<h3>Expected answer steps</h3>{render_expected_steps(expected_steps)}' if llm else "")
+                     + render_answer_check(last.get("keywordCheck"), last.get("validation"), llm)))
 
     images_top = ""
     if attempts:
@@ -535,17 +572,17 @@ def build() -> str:
                       'The verdict is the last attempt; every attempt is shown.</p>' if kb.get("retried") else "")
         call = (section("The phone-call check", (
                 f'<p><strong>Question asked:</strong> “{e(sel.get("question", ""))}”</p>'
-                f'<p class="muted">The fixed question of this assistant (smoke.yaml) · LLM evaluates the ordered steps above · '
+                f'<p class="muted">The fixed question of this assistant (smoke.yaml) · answer checked with {e(method)} · '
                 f'seed <code>{e(str(sel.get("seed", "")))}</code></p>'
                 f'{retry_note}'))
-                + "".join(render_attempt(a, sel.get("question", ""), show_checks=i != len(attempts) - 1)
+                + "".join(render_attempt(a, sel.get("question", ""), show_checks=i != len(attempts) - 1, llm=llm)
                           for i, a in enumerate(attempts)))
     else:
         call = section("The phone-call check", "<p>Did not run.</p>")
 
     tech = section("Technical details", ('<ul class=plain>'
             '<li><a href="data/kb-smoke.json">Raw call data (JSON)</a></li>'
-            + (f'<li>Re-run this exact call: <code>QA_ENV={e(environment)} {e(f"QA_ASSISTANT={assistant} " if assistant else "")}KB_SEED={e(str(sel.get("seed", "")))} make smoke</code></li>'
+            + (f'<li>Re-run this exact call: <code>QA_ENV={e(environment)} {e(f"QA_ASSISTANT={assistant} " if assistant else "")}KB_SEED={e(str(sel.get("seed", "")))} python main.py</code></li>'
                if sel else "")
             + "</ul>"))
 
