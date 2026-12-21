@@ -1,0 +1,39 @@
+# The live call's fixed inputs: the one question every call asks, its ordered expected answer steps,
+# keywords used only to stop collecting the answer, and the one image every call asks to see. This is
+# the file to edit; no code change is needed. The models, serials and the agent's settings are in
+# settings.json, next to this file.
+# Every run checks this file before the call and fails, naming each problem, if it is malformed.
+
+# Asked on every call, whichever serial is used. It is about the same picture the caller asks for
+# later (image, below): the start-up switches are on the operator control panel, so while the agent
+# explains the steps its image tool should find and show that picture. The start-up order is in all
+# four models' manuals: Park/Drive switch in PARK, joystick in neutral, Throttle Run/Idle in IDLE.
+question: I've finished my walk-around checks. Can you take me through starting the engine from the operator control panel, in the right order?
+
+# Used only with ANSWER_CHECK=keywords+llm: the LLM judge checks these steps are conveyed accurately
+# and in order.
+expected_steps:
+  - Put the Park/Drive switch in PARK.
+  - Put the joystick in neutral.
+  - Set the Throttle Run/Idle switch to IDLE.
+
+# Every run: the spoken answer and the texted steps must each say every keyword, in any order. The
+# caller also stops collecting the answer once every keyword has been said.
+#
+# A keyword can list synonyms; any one of them counts:
+#   - term: neutral
+#     synonyms: [center position]
+# Quote a keyword YAML would read as true/false: 'on', 'off', 'yes', 'no'.
+keywords:
+  - park      # the Park/Drive switch in PARK
+  - term: neutral   # the joystick in neutral
+    synonyms: [centered, center position]
+  - idle      # the Throttle Run/Idle switch in IDLE
+
+# After the steps, every call asks to see this one picture by name. It passes when the agent's
+# image tool shares the image with this description and the caller's screen receives it; case,
+# punctuation and spacing are ignored. If the agent already showed it during the steps, that counts.
+# Copy it exactly as written on the image in the knowledge base (admin: Products > Edit >
+# Knowledge base > Images). This one is confirmed in FHRC28's and FHRC36's (both shared it on
+# 2026-11-13); VHRS28's and VHRS36's are not yet confirmed.
+image: Operator control panel or console
