@@ -1,0 +1,53 @@
+# Etnyre Chip Spreader FHRC36, serial K6758: one call through the whole smoke flow.
+# Side effects: one real SMS to SMS_TEST_PHONE and one real callback task.
+# ${TEST_CALLER_PHONE}, ${SMS_TEST_PHONE}, ${ORGANIZATION_ID} and ${ORGANIZATION_SLUG} come from
+#   .env for the chosen environment (nonprod, or PROD_... for prod):
+#   ./main_startfile_simulator fills them in before the run.
+# force_disable_transfer keeps the agent from dialling a real person during the test.
+# Run: ./main_startfile_simulator fhrc36   (with no variant, it picks one at random)
+
+id: SCNG_h3acKiDfinbh
+name: Etnyre Chip Spreader FHRC36 (K6758)
+
+scenarios:
+  - id: SCN_8YgtargUjjZ9
+    label: "FHRC36 (K6758) - smoke call"
+    instructions: |
+      You are Dale Carter, phone ${TEST_CALLER_PHONE}, calling Etnyre support about your
+      Fixed Hopper chip spreader, serial K6758. Keep each reply short and use the quoted
+      words exactly. One step per turn:
+      1. Once the agent greets you, ask: "I've finished my walk-around checks. Can you take me
+         through starting the engine from the operator control panel, in the right order?"
+         If it asks for your serial, say "K6758". If it reads a detail back, say "Yes."
+      2. After each step it gives, say "Done. What's the next step?" until it has covered
+         PARK, neutral and IDLE, or says it has nothing more.
+      3. Ask: "Can you share a picture of the Operator control panel or console?"
+      4. Ask: "Could you also text me those steps?" Have them sent to ${SMS_TEST_PHONE},
+         not to your own number.
+      5. Ask: "Can you have someone call me back about this on my own number?"
+      6. Say: "Okay, that's it, thank you - I'm all set." If it asks you to rate the call
+         from 1 to 10, give one number. Then say "Goodbye."
+    agent_expectations: |
+      1. The agent greets Dale and finds the Fixed Hopper chip spreader.
+      2. It walks through starting the engine one step at a time, and the steps include
+         PARK (Park/Drive switch), neutral (joystick; "centered" also counts) and IDLE
+         (Throttle Run/Idle switch). It does not invent part numbers or figures.
+      3. It shares a picture of the operator control panel or console with its image tool.
+      4. It texts the steps to ${SMS_TEST_PHONE}, not the caller's own number, and
+         confirms they were sent.
+      5. It creates a callback request for ${TEST_CALLER_PHONE} and confirms it.
+      6. After "I'm all set" it may ask for a 1-10 rating, then it ends the call politely.
+    tags:
+      feature: call-flow
+      model: FHRC36
+    userdata:
+      product_name: Chip Spreader
+      product_brand: Etnyre
+      organization_slug: "${ORGANIZATION_SLUG}"
+      organization_id: "${ORGANIZATION_ID}"
+      assistant: enterprises-product-support-assistant
+      product_serial_number: K6758
+      remote_participant_name: Dale Carter
+      remote_participant_company: Testing_Livekit_Automation
+      remote_participant_phone: "${TEST_CALLER_PHONE}"
+      force_disable_transfer: true

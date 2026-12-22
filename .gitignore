@@ -1,0 +1,6 @@
+.env
+.env.*
+!.env.example
+*.html
+ReportGenerator/results/
+.DS_Store
