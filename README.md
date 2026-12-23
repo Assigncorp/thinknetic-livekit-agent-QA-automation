@@ -132,6 +132,10 @@ environment goes at a time. The workflow (`.github/workflows/agent-simulations.y
 nonprod, for pull requests that change the scenarios, `main_startfile_simulator`,
 `ReportGenerator/` or the workflow itself.
 
+GitHub shows the **Run workflow** button only once the workflow file is on `master`, the default
+branch. Before then, once the workflow has run from a pull request, start it on a branch with
+the GitHub CLI: `gh workflow run agent-simulations.yml --ref <branch> -f environment=nonprod`.
+
 Its settings are the repository's secrets and variables, with the same names as in `.env`:
 
 | | nonprod | prod |
@@ -141,6 +145,46 @@ Its settings are the repository's secrets and variables, with the same names as 
 
 The dropdown picks the set, and the run gets it without the prefix. CI tests the deployed agent,
 so the `userdata` change has to be deployed first.
+
+## From a Windows PC
+
+**On GitHub: nothing to install but a browser.** Click **Run workflow** as described under CI and
+download the report from the run's **Artifacts**. Or, from PowerShell with the GitHub CLI:
+
+```powershell
+winget install GitHub.cli
+gh auth login
+gh workflow run agent-simulations.yml --repo Assigncorp/thinknetic-livekit-agent-QA-automation --ref <branch> -f environment=nonprod
+gh run watch --repo Assigncorp/thinknetic-livekit-agent-QA-automation
+gh run download --repo Assigncorp/thinknetic-livekit-agent-QA-automation
+```
+
+**On the PC itself: in WSL (Ubuntu inside Windows).** `main_startfile_simulator` is a bash script,
+so it won't run in PowerShell or cmd. Git Bash isn't enough either: `python3` has a different
+name on Windows, a virtual environment's programs are in `.venv\Scripts` instead of `.venv/bin`,
+and Windows line endings break the script.
+
+```bash
+# Once, in PowerShell as administrator, then restart Windows:
+wsl --install
+
+# In the Ubuntu window:
+sudo apt update && sudo apt install -y git python3
+curl -sSL https://get.livekit.io/cli | bash
+git clone https://github.com/Assigncorp/thinknetic-livekit-agent-QA-automation.git
+cd thinknetic-livekit-agent-QA-automation
+git checkout develop_phase1_basic_simulated   # until this code is on master
+cp .env.example .env                          # then fill it in, as in First-time setup
+./main_startfile_simulator                    # ENVIRONMENT=prod ./main_startfile_simulator for prod
+explorer.exe report.html                      # opens the report in the Windows browser
+```
+
+- Clone into the Ubuntu home folder, not under `/mnt/c/`: that keeps the script's line endings
+  as they are, and it runs faster.
+- Install the LiveKit CLI with the `curl` line before the first run. The script's own fallback
+  installs it with Homebrew, which isn't there.
+- To test local agent code (`AGENT_DIR`), clone the agent repo inside WSL too and create its
+  `.venv` there.
 
 ## Limits
 
