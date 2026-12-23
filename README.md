@@ -77,6 +77,10 @@ Every call follows the same flow, and the judge checks each step:
    `TEST_CALLER_PHONE`.
 6. The caller says they're all set. The agent asks for a 1-10 rating (optional) and ends the call.
 
+Steps 2 to 5 pass only if the tool behind each one worked (`product_search`, `share_images`,
+`send_text`, `request_callback`). A tool error, or a result such as "the picture couldn't be
+shown", fails the call even if the agent apologises well, unless a later try of that tool works.
+
 The caller is Dale Carter from Testing_Livekit_Automation. The phone numbers and the Etnyre
 organisation aren't in the scenario files: they hold `${TEST_CALLER_PHONE}`, `${SMS_TEST_PHONE}`,
 `${ORGANIZATION_ID}` and `${ORGANIZATION_SLUG}`, and `./main_startfile_simulator` fills them in

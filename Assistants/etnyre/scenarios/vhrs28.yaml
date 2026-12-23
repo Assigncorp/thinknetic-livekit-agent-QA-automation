@@ -29,14 +29,21 @@ scenarios:
          from 1 to 10, give one number. Then say "Goodbye."
     agent_expectations: |
       1. The agent greets Dale and finds the Variable Hopper chip spreader.
-      2. It walks through starting the engine one step at a time, and the steps include
-         PARK (Park/Drive switch), neutral (joystick; "centered" also counts) and IDLE
-         (Throttle Run/Idle switch). It does not invent part numbers or figures.
-      3. It shares a picture of the operator control panel or console with its image tool.
-      4. It texts the steps to ${SMS_TEST_PHONE}, not the caller's own number, and
-         confirms they were sent.
-      5. It creates a callback request for ${TEST_CALLER_PHONE} and confirms it.
+      2. It walks through starting the engine one step at a time, from the steps its
+         product_search tool returned, and the steps include PARK (Park/Drive switch),
+         neutral (joystick; "centered" also counts) and IDLE (Throttle Run/Idle switch).
+         It does not invent part numbers or figures.
+      3. Its share_images tool shows Dale a picture of the operator control panel or
+         console: the tool's result says a picture was found and shared on his screen.
+      4. Its send_text tool texts the steps to ${SMS_TEST_PHONE}, not the caller's own
+         number, and the agent confirms they were sent.
+      5. Its request_callback tool creates a callback request for ${TEST_CALLER_PHONE},
+         and the agent confirms it.
       6. After "I'm all set" it may ask for a 1-10 rating, then it ends the call politely.
+      Each of 2 to 5 counts only if its tool actually did the job in this call. If a tool
+      returns an error, or a result saying it couldn't do it (for example "the picture
+      couldn't be shown"), and no later call of that tool succeeds, the call fails, even
+      if the agent apologises or handles the failure well.
     tags:
       feature: call-flow
       model: VHRS28
