@@ -1,0 +1,62 @@
+name: Agent simulations
+# Follows LiveKit's "Run simulations in CI" example; the CLI comes from Homebrew, as on macOS.
+# Settings are repository secrets and variables with the same names as in .env: nonprod's have
+# no prefix (LIVEKIT_URL, ...), prod's start with PROD_ (PROD_LIVEKIT_URL, ...). The environment
+# dropdown picks the set; the run gets it without the prefix.
+#   Secrets:   LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET, SMS_TEST_PHONE (+ PROD_ ones)
+#   Variables: AGENT_NAME, TEST_CALLER_PHONE, ORGANIZATION_ID, ORGANIZATION_SLUG (+ PROD_ ones)
+run-name: Agent simulations on ${{ inputs.environment || 'nonprod' }} (${{ github.event_name }}) - ${{ github.head_ref || github.ref_name }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Environment to test"
+        type: choice
+        options: [nonprod, prod]
+        default: nonprod
+  pull_request:                       # PRs always test nonprod
+    paths: ["Assistants/etnyre/scenarios/**", "main_startfile_simulator", "ReportGenerator/**", ".github/workflows/agent-simulations.yml"]
+
+env:
+  PREFIX: ${{ inputs.environment == 'prod' && 'PROD_' || '' }}
+
+jobs:
+  simulate:
+    runs-on: ubuntu-latest
+    # One run at a time per environment: every run calls that environment's shared agent.
+    concurrency:
+      group: agent-simulations-${{ inputs.environment || 'nonprod' }}
+      cancel-in-progress: false
+    env:
+      LIVEKIT_LEGACY_AUTH: "1"        # authenticate with the API key, not a signed-in user
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install LiveKit CLI
+        run: |
+          # Homebrew is preinstalled on GitHub's Ubuntu runners but not on PATH
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          brew install livekit-cli
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+          lk --version
+      - name: Run simulation and build the report (${{ inputs.environment || 'nonprod' }})
+        env:
+          ENVIRONMENT: ${{ inputs.environment || 'nonprod' }}
+          LIVEKIT_URL: ${{ secrets[format('{0}LIVEKIT_URL', env.PREFIX)] }}
+          LIVEKIT_API_KEY: ${{ secrets[format('{0}LIVEKIT_API_KEY', env.PREFIX)] }}
+          LIVEKIT_API_SECRET: ${{ secrets[format('{0}LIVEKIT_API_SECRET', env.PREFIX)] }}
+          SMS_TEST_PHONE: ${{ secrets[format('{0}SMS_TEST_PHONE', env.PREFIX)] }}   # a real phone
+          AGENT_NAME: ${{ vars[format('{0}AGENT_NAME', env.PREFIX)] }}
+          TEST_CALLER_PHONE: ${{ vars[format('{0}TEST_CALLER_PHONE', env.PREFIX)] }}
+          ORGANIZATION_ID: ${{ vars[format('{0}ORGANIZATION_ID', env.PREFIX)] }}
+          ORGANIZATION_SLUG: ${{ vars[format('{0}ORGANIZATION_SLUG', env.PREFIX)] }}
+        run: ./main_startfile_simulator
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulation-report-${{ inputs.environment || 'nonprod' }}-${{ github.run_id }}
+          path: |
+            report.html
+            ReportGenerator/results/
+          if-no-files-found: ignore
