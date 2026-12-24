@@ -1,0 +1,314 @@
+#!/usr/bin/env bash
+# =================================================================================================
+# main_startfile_simulator
+#   Runs one Etnyre Chip Spreader smoke call as a LiveKit simulation, prints what happened in
+#   the call line by line, and builds the HTML report.
+#
+# Usage
+#   ./main_startfile_simulator                      one variant at random (never the previous one)
+#   ./main_startfile_simulator fhrc28               that variant: fhrc28, fhrc36, vhrs28 or vhrs36
+#   ./main_startfile_simulator SR_xxxx              rebuild the report for an earlier run
+#   ENVIRONMENT=prod ./main_startfile_simulator     any of the above against prod (default: nonprod)
+#
+# Where the output goes
+#   report.html                   the latest run's report, rewritten after every run, even one
+#                                 that fails or never starts
+#   ReportGenerator/results/      each run's <run-id>.html, .json (LiveKit's export), .log (the
+#                                 console) and .yaml (the scenario as run); the last 3 runs are kept
+#
+# Settings (see .env.example)
+#   Locally   .env: nonprod values without a prefix, prod values as PROD_...
+#   In CI     GitHub secrets and variables with the same names; the workflow's environment
+#             dropdown picks the set and passes its values without the prefix
+#
+# Sections
+#    1. Paths and options              6. Rebuild mode (SR_xxxx)
+#    2. LiveKit CLI                    7. Pick the variant
+#    3. Settings                       8. Fill in the scenario
+#    4. CLI options                    9. Run the call
+#    5. Report helpers                10. Save the results, build the report, tidy up
+# =================================================================================================
+
+set -euo pipefail                           # stop on any error, unset variable or failed pipe
+cd "$(dirname "$0")"                        # always work from the repo root
+
+
+# -------------------------------------------------------------------------------------------------
+# 1. Paths and options
+# -------------------------------------------------------------------------------------------------
+DIR=Assistants/etnyre/scenarios             # one scenario file per variant
+RESULTS=ReportGenerator/results             # every run's files
+KEEP=3                                      # how many runs' files $RESULTS keeps
+chosen=${ENVIRONMENT:-nonprod}              # the environment comes from the command line or CI,
+                                            # never from .env (which is read in section 3)
+
+
+# -------------------------------------------------------------------------------------------------
+# 2. LiveKit CLI: install it with Homebrew the first time (CI installs it before this script).
+# -------------------------------------------------------------------------------------------------
+command -v lk >/dev/null || brew install livekit-cli
+
+
+# -------------------------------------------------------------------------------------------------
+# 3. Settings: read .env, take the chosen environment's values, and stop if any is missing.
+# -------------------------------------------------------------------------------------------------
+
+# Load .env when there is one (locally) and export every value in it.
+if [ -f .env ]; then
+    set -a
+    . ./.env
+    set +a
+fi
+export ENVIRONMENT=$chosen
+
+# The settings that differ between nonprod and prod.
+settings=(LIVEKIT_URL LIVEKIT_API_KEY LIVEKIT_API_SECRET AGENT_NAME
+          TEST_CALLER_PHONE SMS_TEST_PHONE ORGANIZATION_ID ORGANIZATION_SLUG)
+prefix=""                                   # "PROD_" on a local prod run, for the error messages
+
+case "$ENVIRONMENT" in
+    nonprod)
+        # The values without a prefix are nonprod's: use them as they are.
+        ;;
+    prod)
+        # Prod always tests the deployed prod agent, never local agent code.
+        unset AGENT_DIR
+
+        # In CI the workflow already passes prod's values without the prefix. Locally, copy
+        # each PROD_ value over its plain name; a missing one is cleared, so a prod run can
+        # never use a nonprod value by mistake.
+        if [ "${GITHUB_ACTIONS:-}" != true ]; then
+            prefix=PROD_
+            for v in "${settings[@]}"; do
+                p="PROD_$v"
+                if [ -n "${!p:-}" ]; then
+                    export "$v=${!p}"
+                else
+                    unset "$v"
+                fi
+            done
+        fi
+        ;;
+    *)
+        echo "ENVIRONMENT must be nonprod or prod, not '$ENVIRONMENT'" >&2
+        exit 1
+        ;;
+esac
+
+# Stop before calling anything if a setting the run needs is empty, naming it.
+need=(LIVEKIT_URL LIVEKIT_API_KEY LIVEKIT_API_SECRET
+      TEST_CALLER_PHONE SMS_TEST_PHONE ORGANIZATION_ID ORGANIZATION_SLUG)
+if [ -z "${AGENT_DIR:-}" ]; then
+    need+=(AGENT_NAME)                      # needed only to call a deployed agent
+fi
+for v in "${need[@]}"; do
+    if [ -z "${!v:-}" ]; then
+        echo "$prefix$v is missing for $ENVIRONMENT: set it in .env (see .env.example)" >&2
+        exit 1
+    fi
+done
+
+# The steps must be texted to a different number from the caller's own.
+if [ "$TEST_CALLER_PHONE" = "$SMS_TEST_PHONE" ]; then
+    echo "${prefix}SMS_TEST_PHONE must differ from ${prefix}TEST_CALLER_PHONE" >&2
+    exit 1
+fi
+
+
+# -------------------------------------------------------------------------------------------------
+# 4. CLI options
+# -------------------------------------------------------------------------------------------------
+export LIVEKIT_LEGACY_AUTH=1                # LiveKit CLI 3.x: sign in with the API key and secret
+export LK_NO_SKILLS_PROMPT=1                # never let the CLI stop to ask a question mid-run
+mkdir -p "$RESULTS"
+
+
+# -------------------------------------------------------------------------------------------------
+# 5. Report helpers
+# -------------------------------------------------------------------------------------------------
+
+# report RUN_ID
+#   Exports the run from LiveKit and builds its HTML report, which also prints the call line by
+#   line. If it's the latest run, the report is copied to report.html. Returns non-zero when
+#   LiveKit has nothing for the run or the report can't be built.
+report() {
+    local run_id=$1
+    local console=() scenarios=() environment=()
+    local file="$RESULTS/$run_id.yaml" scenario_id env_name
+
+    # The run's console output, when there is one: it has the agent log lines LiveKit prints.
+    if [ -f "$RESULTS/$run_id.log" ]; then
+        console=(--console "$RESULTS/$run_id.log")
+    fi
+
+    # The run itself: verdict, transcript, tool calls and room ID.
+    lk agent simulate export "$run_id" > "$RESULTS/$run_id.json" || return 1
+
+    # The scenario to show in the report: the filled-in copy that ran or, for an older run
+    # without one, the scenario file holding the run's scenario ID.
+    if [ ! -f "$file" ]; then
+        file=""
+        scenario_id=$(grep -oE 'SCN_[A-Za-z0-9]+' "$RESULTS/$run_id.json" | head -1 || true)
+        if [ -n "$scenario_id" ]; then
+            file=$(grep -lF "$scenario_id" "$DIR"/*.yaml | head -1 || true)
+        fi
+    fi
+    if [ -n "$file" ]; then
+        scenarios=(--scenarios "$file")
+    fi
+
+    # The environment, from the first line of the filled-in copy ("# Environment: nonprod").
+    env_name=$(sed -n 's/^# Environment: //p' "$RESULTS/$run_id.yaml" 2>/dev/null | head -1 || true)
+    if [ -n "$env_name" ]; then
+        environment=(--environment "$env_name")
+    fi
+
+    python3 ReportGenerator/report.py "$RESULTS/$run_id.json" \
+        "${console[@]+"${console[@]}"}" \
+        "${scenarios[@]+"${scenarios[@]}"}" \
+        "${environment[@]+"${environment[@]}"}" \
+        --out "$RESULTS/$run_id.html" || return 1
+
+    # Only the latest run's report sits in the repo root.
+    if [ "$run_id" = "$(tail -n 1 "$RESULTS/.runs" 2>/dev/null || true)" ]; then
+        cp "$RESULTS/$run_id.html" report.html
+        echo "Latest report: report.html"
+    fi
+}
+
+# no_run_report NAME CONSOLE_LOG REASON
+#   For a run LiveKit has no results for (it never started, or the export failed): builds a FAIL
+#   report from the console output and the reason, and makes it report.html.
+no_run_report() {
+    local name=$1 console_log=$2 reason=$3
+
+    printf '{"run": {"id": "%s", "error": "%s"}}\n' "$name" "$reason" > "$RESULTS/$name.json"
+    python3 ReportGenerator/report.py "$RESULTS/$name.json" \
+        --console "$console_log" \
+        --environment "$ENVIRONMENT" \
+        --out "$RESULTS/$name.html"
+    cp "$RESULTS/$name.html" report.html
+    echo "Latest report: report.html"
+}
+
+# prune
+#   Keeps the files of the last $KEEP runs and deletes the rest. The runs are listed oldest
+#   first in $RESULTS/.runs. Dot files (.runs, .last-variant) are never deleted.
+prune() {
+    local keep f base
+
+    keep=$(tail -n "$KEEP" "$RESULTS/.runs")
+    printf '%s\n' "$keep" > "$RESULTS/.runs"
+    for f in "$RESULTS"/*; do
+        [ -f "$f" ] || continue
+        base=$(basename "$f")
+        base=${base%.*}                     # SR_xxxx.html -> SR_xxxx
+        if ! printf '%s\n' "$keep" | grep -qxF "$base"; then
+            rm -f "$f"
+        fi
+    done
+}
+
+
+# -------------------------------------------------------------------------------------------------
+# 6. Rebuild mode: "./main_startfile_simulator SR_xxxx" rebuilds that run's report and stops.
+#    No call is made and nothing is deleted.
+# -------------------------------------------------------------------------------------------------
+if [[ "${1:-}" == SR_* ]]; then
+    report "$1"
+    exit 0
+fi
+
+
+# -------------------------------------------------------------------------------------------------
+# 7. Pick the variant: the one named on the command line, or one at random.
+# -------------------------------------------------------------------------------------------------
+if [ -n "${1:-}" ]; then
+    # Named on the command line, in any case: FHRC28 -> Assistants/etnyre/scenarios/fhrc28.yaml
+    variant=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+    SCENARIOS="$DIR/$variant.yaml"
+    if [ ! -f "$SCENARIOS" ]; then
+        echo "No variant '$1'. Pick one of: $(ls "$DIR" | sed 's/\.yaml$//' | tr '\n' ' ')" >&2
+        exit 1
+    fi
+else
+    # At random, but never the variant the previous run used (remembered in .last-variant).
+    last=$(cat "$RESULTS/.last-variant" 2>/dev/null || true)
+    pool=()
+    for f in "$DIR"/*.yaml; do
+        if [ "$(basename "$f" .yaml)" != "$last" ]; then
+            pool+=("$f")
+        fi
+    done
+    SCENARIOS=${pool[RANDOM % ${#pool[@]}]}
+fi
+variant=$(basename "$SCENARIOS" .yaml)
+echo "$variant" > "$RESULTS/.last-variant"
+echo "Environment: $ENVIRONMENT   Variant: $variant   Scenarios: $SCENARIOS"
+
+
+# -------------------------------------------------------------------------------------------------
+# 8. Fill in the scenario: replace ${TEST_CALLER_PHONE}, ${SMS_TEST_PHONE}, ${ORGANIZATION_ID}
+#    and ${ORGANIZATION_SLUG} with this environment's values, under a first line naming the
+#    environment. The filled-in copy is what runs. A placeholder with no value stops the run.
+# -------------------------------------------------------------------------------------------------
+stamp="$RESULTS/run-$(date +%Y%m%d-%H%M%S)"   # a temporary name until LiveKit gives the run an ID
+log="$stamp.log"
+run_file="$stamp.yaml"
+
+python3 -c '
+import os, string, sys
+template = string.Template(open(sys.argv[1]).read())
+sys.stdout.write("# Environment: " + os.environ["ENVIRONMENT"] + "\n")
+sys.stdout.write(template.substitute(os.environ))
+' "$SCENARIOS" > "$run_file"
+
+
+# -------------------------------------------------------------------------------------------------
+# 9. Run the call. The CLI's output shows live and is saved to the log at the same time.
+#    "set +e" so that a failed call doesn't stop the script: its exit code is kept in $status.
+# -------------------------------------------------------------------------------------------------
+set +e
+if [ -n "${AGENT_DIR:-}" ]; then
+    # Local agent code: the CLI starts AGENT_DIR's src/main.py as a worker for this run, with
+    # that repo's .venv, and stops it afterwards.
+    echo "Agent: local code in $AGENT_DIR"
+    run_file_abs="$PWD/$run_file"
+    (
+        cd "$AGENT_DIR" &&
+        unset AGENT_NAME &&
+        PATH="$PWD/.venv/bin:$PATH" VIRTUAL_ENV="$PWD/.venv" \
+            lk agent simulate text --scenarios "$run_file_abs" src/main.py
+    ) 2>&1 | tee "$log"
+else
+    # The deployed agent with this name, for example thinknetic-agents-nonprod.
+    echo "Agent: deployed $AGENT_NAME"
+    lk agent simulate text --scenarios "$run_file" --agent-name "$AGENT_NAME" 2>&1 | tee "$log"
+fi
+status=${PIPESTATUS[0]}                     # the CLI's exit code (not tee's): non-zero on failure
+set -e
+
+
+# -------------------------------------------------------------------------------------------------
+# 10. Save the results under the run ID, build the report, and keep only the last $KEEP runs.
+# -------------------------------------------------------------------------------------------------
+run_id=$(grep -oE 'SR_[A-Za-z0-9]+' "$log" | head -1 || true)
+
+if [ -n "$run_id" ]; then
+    # LiveKit created the run: name the log and the scenario copy after it, record it as the
+    # latest run, and build its report (or a fallback report if LiveKit has nothing for it).
+    mv "$log" "$RESULTS/$run_id.log"
+    mv "$run_file" "$RESULTS/$run_id.yaml"
+    echo "$run_id" >> "$RESULTS/.runs"
+    report "$run_id" ||
+        no_run_report "$run_id" "$RESULTS/$run_id.log" \
+            "LiveKit returned no results for $run_id: see the console output."
+else
+    # The run never started (bad settings, the agent didn't start...): still leave a report.
+    name=$(basename "$stamp")
+    echo "$name" >> "$RESULTS/.runs"
+    no_run_report "$name" "$log" "The run did not start: see the console output."
+fi
+
+prune
+exit "$status"                              # non-zero when the call failed, so CI fails the job
